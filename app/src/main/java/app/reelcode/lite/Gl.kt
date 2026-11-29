@@ -600,6 +600,17 @@ class Compositor(private val projectDir: File) {
                 "blur-in" -> { trBlur = (1 - p) * 0.12; op *= p }
                 "glitch" -> { tx += Math.sin(u * 90) * W * 0.04 * (1 - p); op *= if (((u * 30).toInt() % 3) == 0) 0.4 else p }
                 "swipe-fade" -> { tx += (1 - p) * W * 0.3; op *= p }
+                else -> {
+                    val sp = try { Registry.transition(tr) } catch (_: Throwable) { null }
+                    if (sp != null) {
+                        val x = clamp(u / Math.max(0.1, if (c.has("transDur")) td else sp.optDouble("dur", td)), 0.0, 1.0)
+                        val q = when (sp.optString("ease", "out")) { "linear" -> x; "inout" -> if (x < 0.5) 2 * x * x else 1 - Math.pow(-2 * x + 2, 2.0) / 2; "back" -> outBack(x); else -> outCubic(x) }
+                        tx += (1 - q) * sp.optDouble("tx", 0.0) * W; ty += (1 - q) * sp.optDouble("ty", 0.0) * H
+                        sc *= 1 + (sp.optDouble("scale", 1.0) - 1) * (1 - q); animRot += (1 - q) * sp.optDouble("rot", 0.0)
+                        op *= 1 + (sp.optDouble("opacity", 1.0) - 1) * (1 - q); trBlur = (1 - q) * sp.optDouble("blur", 0.0)
+                        val mk = sp.optInt("mask", 0); if (mk in 1..5) { maskT = mk.toFloat(); maskP = q.toFloat() }
+                    }
+                }
             }
         }
         // ken burns (images mostly): zoom and pan from start to end over the clip
