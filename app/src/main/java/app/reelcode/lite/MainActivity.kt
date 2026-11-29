@@ -692,19 +692,60 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         t.put("muted", !t.optBoolean("muted", false)); tl.save(); refreshAll()
     }
 
+    private var pendingExportPack = ""
+    private var pendingFileKind = "sound"
+
     private fun packsDialog() {
         val ps = Registry.packList()
         val labels = ps.map { it.second + "  (" + it.third + ")" }.toMutableList()
-        labels.add(0, "\u2795 استيراد حزمة (json / zip)")
-        AlertDialog.Builder(this).setTitle("الحزم / Packs: transitions, elements, sounds, captions").setItems(labels.toTypedArray()) { _, i ->
-            if (i == 0) {
-                val it2 = Intent(Intent.ACTION_GET_CONTENT); it2.type = "*/*"; it2.addCategory(Intent.CATEGORY_OPENABLE)
-                startActivityForResult(Intent.createChooser(it2, "Pack"), 9)
-            } else {
-                val p = ps[i - 1]
-                AlertDialog.Builder(this).setTitle(p.second).setMessage(p.third).setPositiveButton("حذف الحزمة") { _, _ -> Registry.removePack(p.first); Toast.makeText(this, "تم", Toast.LENGTH_SHORT).show() }.setNegativeButton("إغلاق", null).show()
+        labels.add(0, "\u2795 استيراد حزمة من ملف (json / zip)")
+        labels.add(1, "\uD83D\uDD17 استيراد حزمة من رابط https")
+        labels.add(2, "\uD83C\uDFB5 إضافة صوت / صورة / Lottie من ملفك")
+        AlertDialog.Builder(this).setTitle("الحزم / Packs").setItems(labels.toTypedArray()) { _, i ->
+            when (i) {
+                0 -> { val it2 = Intent(Intent.ACTION_GET_CONTENT); it2.type = "*/*"; it2.addCategory(Intent.CATEGORY_OPENABLE); startActivityForResult(Intent.createChooser(it2, "Pack"), 9) }
+                1 -> {
+                    val e = EditText(this); e.hint = "https://.../pack.zip"; e.setSingleLine(true)
+                    AlertDialog.Builder(this).setTitle("رابط الحزمة").setView(e).setPositiveButton("Install") { _, _ ->
+                        val u = e.text.toString().trim(); addBubble("tool", "\uD83D\uDCE6 downloading...")
+                        Thread { val r = Registry.installUrl(u); runOnUiThread { addBubble(if (r.startsWith("error")) "error" else "tool", r) } }.start()
+                    }.setNegativeButton("Cancel", null).show()
+                }
+                2 -> AlertDialog.Builder(this).setTitle("نوع الملف").setItems(arrayOf("صوت / Sound", "صورة / Image", "Lottie json")) { _, k ->
+                    pendingFileKind = listOf("sound", "image", "lottie")[k]
+                    val it2 = Intent(Intent.ACTION_GET_CONTENT); it2.type = if (k == 0) "audio/*" else if (k == 1) "image/*" else "*/*"; it2.addCategory(Intent.CATEGORY_OPENABLE)
+                    startActivityForResult(Intent.createChooser(it2, "File"), 11)
+                }.show()
+                else -> packDetail(ps[i - 3].first, ps[i - 3].second)
             }
         }.show()
+    }
+
+    private fun packDetail(id: String, title: String) {
+        val items = Registry.itemsOfPack(id)
+        val labels = items.map { it.first.removeSuffix("s") + ": " + it.second }.toMutableList()
+        labels.add(0, "\uD83D\uDCE4 تصدير الحزمة (zip)")
+        labels.add(1, "\uD83D\uDDD1 حذف الحزمة كلها")
+        AlertDialog.Builder(this).setTitle(title).setItems(labels.toTypedArray()) { _, i ->
+            when (i) {
+                0 -> { pendingExportPack = id; val it2 = Intent(Intent.ACTION_CREATE_DOCUMENT); it2.type = "application/zip"; it2.addCategory(Intent.CATEGORY_OPENABLE); it2.putExtra(Intent.EXTRA_TITLE, id + ".zip"); startActivityForResult(it2, 10) }
+                1 -> AlertDialog.Builder(this).setMessage("حذف $title ؟").setPositiveButton("حذف") { _, _ -> Registry.removePack(id); Toast.makeText(this, "تم", Toast.LENGTH_SHORT).show() }.setNegativeButton("Cancel", null).show()
+                else -> itemEditor(id, items[i - 2].first, items[i - 2].second)
+            }
+        }.setNegativeButton("Back") { _, _ -> packsDialog() }.show()
+    }
+
+    private fun itemEditor(id: String, kind: String, name: String) {
+        val j = Registry.itemJson(id, kind, name) ?: return
+        val box = LinearLayout(this); box.orientation = LinearLayout.VERTICAL; box.setPadding(dp(14), dp(8), dp(14), dp(8))
+        Registry.previewBitmap(j)?.let { bm -> val iv = android.widget.ImageView(this); iv.setImageBitmap(bm); iv.setBackgroundColor(0xFF444444.toInt()); box.addView(iv, LinearLayout.LayoutParams(dp(120), dp(120))) }
+        val e = EditText(this); e.setText(j.toString(2)); e.textSize = 12f; e.typeface = android.graphics.Typeface.MONOSPACE; e.minLines = 6; e.gravity = android.view.Gravity.TOP
+        box.addView(e)
+        val sv = android.widget.ScrollView(this); sv.addView(box)
+        AlertDialog.Builder(this).setTitle(kind.removeSuffix("s") + ": " + name).setView(sv)
+            .setPositiveButton("حفظ") { _, _ -> val r = Registry.editItem(id, kind, name, e.text.toString()); Toast.makeText(this, r, Toast.LENGTH_LONG).show() }
+            .setNeutralButton("حذف") { _, _ -> val r = Registry.removeItem(id, kind, name); Toast.makeText(this, r, Toast.LENGTH_LONG).show() }
+            .setNegativeButton("Close", null).show()
     }
 
     private fun leaveToProjects() {
@@ -895,6 +936,30 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                 if (txt.isBlank()) Toast.makeText(this, "File is empty", Toast.LENGTH_LONG).show()
                 else { Skills.upsert(this, null, nm, txt.take(20000)); Toast.makeText(this, "Skill imported: $nm", Toast.LENGTH_LONG).show(); showSkills() }
             } catch (e: Throwable) { Toast.makeText(this, "Import failed: ${e.message}", Toast.LENGTH_LONG).show() }
+            return
+        }
+        if (requestCode == 10 && resultCode == RESULT_OK && data?.data != null) {
+            val u = data.data!!; val id = pendingExportPack
+            Thread { val ok = try { contentResolver.openOutputStream(u)?.use { Registry.exportPack(id, it) } ?: false } catch (_: Throwable) { false }
+                runOnUiThread { Toast.makeText(this, if (ok) "تم التصدير" else "فشل التصدير", Toast.LENGTH_LONG).show() } }.start()
+            return
+        }
+        if (requestCode == 11 && resultCode == RESULT_OK && data?.data != null) {
+            val u = data.data!!; val kind = pendingFileKind
+            var nm = "item"
+            contentResolver.query(u, null, null, null, null)?.use { c -> val ix = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (c.moveToFirst() && ix >= 0) nm = c.getString(ix) ?: nm }
+            val ext = nm.substringAfterLast('.', "bin"); val def = nm.substringBeforeLast('.').replace(Regex("[^A-Za-z0-9_\\- ]"), "_").take(30).ifEmpty { "item" }
+            val e = EditText(this); e.setText(def); e.setSingleLine(true)
+            AlertDialog.Builder(this).setTitle("اسم العنصر (يستخدمه الإيجنت)").setView(e).setPositiveButton("حفظ") { _, _ ->
+                Thread {
+                    val r = try {
+                        val tmp = File(cacheDir, "pk_add." + ext); var total = 0L
+                        contentResolver.openInputStream(u)?.use { ins -> tmp.outputStream().use { o -> val buf = ByteArray(65536); while (true) { val n = ins.read(buf); if (n < 0) break; total += n; if (total > 100_000_000L) throw RuntimeException("file larger than 100 MB"); o.write(buf, 0, n) } } }
+                        val x = Registry.registerFile(kind, e.text.toString(), tmp); tmp.delete(); x
+                    } catch (ex: Throwable) { "error: ${ex.message}" }
+                    runOnUiThread { addBubble(if (r.startsWith("error")) "error" else "tool", r) }
+                }.start()
+            }.setNegativeButton("Cancel", null).show()
             return
         }
         if (requestCode == 9 && resultCode == RESULT_OK && data?.data != null) {
