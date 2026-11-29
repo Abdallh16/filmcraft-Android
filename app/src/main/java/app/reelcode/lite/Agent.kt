@@ -205,7 +205,11 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
         return out
     }
 
-    fun clear() { history.clear(); done.clear(); lastCall = 0L; turnGen++; clearPlan(); save() }
+    val journal = Journal(File(project.dir.parentFile, "journal.json"))
+    private fun brief(a: JSONObject): String { val sb = StringBuilder(); val k = a.keys(); while (k.hasNext() && sb.length < 90) { val n = k.next(); val v = a.opt(n).toString(); sb.append(n).append("=").append(v.take(30)).append(" ") }; return sb.toString() }
+    /** True when a request was interrupted and can continue by itself. */
+    fun unfinished() = journal.active && canResume() && (journal.reason.isEmpty() || journal.reason.startsWith("net:"))
+    fun clear() { history.clear(); done.clear(); lastCall = 0L; turnGen++; clearPlan(); journal.clear(); save() }
     fun clearPlan() { try { planFile.delete() } catch (_: Throwable) {}; planTurn = -1 }
 
     private fun save() {
@@ -336,10 +340,10 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
             JSONObject().put("aspect", s("W:H such as 9:16, 16:9, 1:1, 4:5, 3:4, 4:3, 21:9, 2:3")).put("resolution", n("short side in px, 240-1080, default 720"))
                 .put("width", n("alternative: explicit width px")).put("height", n("alternative: explicit height px")).put("fps", n("5-30, default 30")), emptyList()))
         a.put(fn("add_track", "Add a track of a type: video, image, text or audio. (Tracks are also created automatically.)", JSONObject().put("type", s("video|image|text|audio")).put("name", s("optional name")), listOf("type")))
-        a.put(fn("add_clip", "Add a clip. The kind is detected from the file (image, video, audio) or text; it is placed on a track of its own kind. track = track id or a type. Text clips need text; others need src. start defaults to the end of the track. dur defaults to 3 s for image/text and the file length for video/audio. See the effects reference in the system prompt for all fields.",
+        a.put(fn("add_clip", "Add a clip. The kind is detected from the file (image, video, audio) or text; it is placed on a track of its own kind. track = track id or a type. Text clips need text; others need src. start defaults to the end of the track. dup_ok=true allows an intentional identical second layer. dur defaults to 3 s for image/text and the file length for video/audio. See the effects reference in the system prompt for all fields.",
             JSONObject().put("track", s("track id or type"))
                 .put("src", s("project file path for image/video/audio")).put("text", s("text for text clips (Arabic ok)"))
-                .put("start", n("seconds on the timeline")).put("dur", n("seconds shown"))
+                .put("start", n("seconds on the timeline")).put("dup_ok", JSONObject().put("type", "boolean").put("description", "true = intentional identical second layer")).put("dur", n("seconds shown"))
                 .put("in", n("video/audio: start offset inside the source file, seconds"))
                 .put("x", n("center x as fraction of canvas width, default 0.5")).put("y", n("center y as fraction of canvas height, default 0.5"))
                 .put("w", n("width fraction: text wrap width (default 0.9) or media box (default 1)")).put("h", n("media box height fraction, default 1"))
@@ -383,7 +387,7 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
             JSONObject().put("lines", sarr("the lines")).put("start", n("seconds")).put("step", n("seconds between lines, default 0.6")).put("hold", n("seconds the last line stays, default 2"))
                 .put("y", n("y of the first line, default 0.35")).put("yStep", n("y distance between lines, default 0.1")).put("size", n("px")).put("color", s("#rrggbb"))
                 .put("anim", s("default slide-up")).put("align", s("left|center|right")).put("stroke", n("outline px")).put("bg", s("box #aarrggbb")), listOf("lines")))
-        a.put(fn("check_timeline", "Review the timeline like an editor: missing files, text too small or off-canvas, overlaps, black gaps, static images, no sound, pacing. Fix every item it lists, then call it again. Always call it before your final answer.", JSONObject(), emptyList()))
+        a.put(fn("check_timeline", "Review the timeline like an editor: missing files, text too small or off-canvas, overlaps, black gaps, static images, no sound, pacing. Fix every item it lists, then call it again. It also warns about possible accidental duplicates. Always call it before your final answer.", JSONObject(), emptyList()))
         a.put(fn("render_video", "Export the timeline to an MP4 saved in the gallery (Movies/ReelCode). Only when the user asks to export.", JSONObject().put("name", s("file name without extension")), listOf("name")))
         return a
     }
@@ -407,6 +411,7 @@ QUALITY BAR
 - Be inventive: diagrams from shapes and arrows, numbered steps, big numbers, icons from search_media (icon), paper cut-out look = layered rounded shapes with a soft shadow.
 
 RULES
+- Do not stack accidental duplicates: to change an element use update_clip (never add a second copy). Intentional layering is fine (glow, shadow, echo, repeated stickers, loops, same asset at another time/position/size): vary position, size, opacity or timing, or pass dup_ok=true on add_clip. An identical clip at the same place and time is refused as accidental.
 - Never rebuild or clear the timeline. Add with add_clip/add_* tools, change with update_clip, delete only what was asked. The CURRENT TIMELINE below is live (the user may have edited it by hand). After an interrupted turn, continue only what is missing.
 - Coordinates x,y,w,h are fractions of the canvas; x,y = center. set_canvas accepts any ratio.
 - Clip kind comes from the file. IMAGE clips are STATIC unless you add motion. VIDEO clips are limited by their source length (in = trim start). Files the user added are in list_files.
@@ -481,7 +486,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         ensureMeta()
         val lim = prefs.limits(prefs.model)
         val cur = try { compact(host.exec("get_timeline", JSONObject())) } catch (_: Throwable) { "{}" }
-        val sysFixed = system + Skills.promptText(Session.app) + planText() +
+        val sysFixed = system + Skills.promptText(Session.app) + planText() + journal.promptText() +
             "\n\nCURRENT TIMELINE (authoritative and live: the user may have edited it by hand since your last turn; always build on it):\n" + cur
         val toolChars = tools().toString().length
         val budget = ModelLimits.historyChars(lim.ctx, if (curMax > 0) Math.min(curMax, lim.out) else lim.out, sysFixed.length + toolChars / 2)
@@ -816,6 +821,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
     /** Add a new user message and run the turn. On failure history is kept so resume() continues the same turn. */
     fun send(userText: String): String {
         turnSeq++
+        if (!userText.startsWith(NUDGE)) journal.begin(userText)
         history.add(JSONObject().put("role", "user").put("content", userText))
         save()
         return loop()
@@ -828,7 +834,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         return r == "user" || r == "tool"
     }
 
-    fun resume(): String { turnSeq++; return loop() }
+    fun resume(): String { turnSeq++; journal.interrupted(journal.reason); return loop() }
 
     class EmptyReplyException(msg: String) : RuntimeException(msg)
     class CancelledException : RuntimeException("stopped")
@@ -894,7 +900,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     save()
                     continue
                 }
-                save(); DebugLog.log("final reply ${content.length} chars"); return content
+                journal.finish(); save(); DebugLog.log("final reply ${content.length} chars"); return content
             }
             for (i in 0 until calls!!.length()) {
                 if (turnGen != myGen) throw CancelledException()
@@ -909,6 +915,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     else if (parsed == null) "error: the arguments of this tool call were not valid JSON (finish=$finish, ${rawArgs.length} chars, probably cut off). Send smaller pieces, for example a simpler SVG."
                     else runTool(name, parsed)
                 if (cid.isNotEmpty()) done[cid] = res
+                journal.add(name, if (parsed != null) brief(parsed) else "", res)
                 DebugLog.log("tool $name -> ${res.take(160)}")
                 if (res.length > 7000) res = res.take(7000) + "\n...(truncated)"
                 history.add(JSONObject().put("role", "tool").put("tool_call_id", call.optString("id")).put("content", res))
