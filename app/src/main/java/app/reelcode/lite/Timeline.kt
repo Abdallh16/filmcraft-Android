@@ -73,11 +73,19 @@ class Timeline(val project: Project) {
     }
 
     private val undoStack = ArrayList<String>()
-    fun snapshot() { undoStack.add(root.toString()); if (undoStack.size > 40) undoStack.removeAt(0) }
+    private val redoStack = ArrayList<String>()
+    fun snapshot() { undoStack.add(root.toString()); if (undoStack.size > 40) undoStack.removeAt(0); redoStack.clear() }
     fun canUndo() = undoStack.isNotEmpty()
+    fun canRedo() = redoStack.isNotEmpty()
     fun undo(): Boolean {
         if (undoStack.isEmpty()) return false
+        redoStack.add(root.toString())
         root = JSONObject(undoStack.removeAt(undoStack.size - 1)); save(); return true
+    }
+    fun redo(): Boolean {
+        if (redoStack.isEmpty()) return false
+        undoStack.add(root.toString())
+        root = JSONObject(redoStack.removeAt(redoStack.size - 1)); save(); return true
     }
     fun reset() { snapshot(); root = fresh(); save() }
     fun save() { try { file.writeText(root.toString()) } catch (_: Throwable) {} }
@@ -86,6 +94,16 @@ class Timeline(val project: Project) {
     val height: Int get() = root.optInt("height", 1280)
     val fps: Int get() = root.optInt("fps", 30).coerceIn(5, 30)
     fun tracks(): JSONArray = root.getJSONArray("tracks")
+
+    fun scaleTextForCanvas(oldShort: Int, newShort: Int) {
+        if (oldShort <= 0 || oldShort == newShort) return
+        val k = newShort.toDouble() / oldShort
+        val a = tracks()
+        for (i in 0 until a.length()) {
+            val cs = a.getJSONObject(i).optJSONArray("clips") ?: continue
+            for (j in 0 until cs.length()) { val c = cs.getJSONObject(j); if (c.optString("kind") == "text" && c.has("size")) c.put("size", Math.round(c.optDouble("size") * k).toInt()) }
+        }
+    }
 
     fun setCanvas(w: Int, h: Int, fps: Int? = null) {
         root.put("width", w).put("height", h)
@@ -238,8 +256,71 @@ class Timeline(val project: Project) {
                 if (c.optDouble("start", 0.0) < 0.0) problems.add("$id: negative start")
             }
         }
+        val warns = lint()
         val head = "canvas ${width}x$height @${fps}fps, ${"%.1f".format(duration())}s, ${a.length()} tracks, $clips clips"
-        return if (problems.isEmpty()) "ok: $head" else "problems: $head\n" + problems.joinToString("\n")
+        val sb = StringBuilder()
+        if (problems.isEmpty()) sb.append("ok: $head") else sb.append("problems: $head\n" + problems.joinToString("\n"))
+        if (warns.isNotEmpty()) sb.append("\nREVIEW (fix these, then check again):\n- " + warns.take(25).joinToString("\n- "))
+        else if (problems.isEmpty()) sb.append("\nREVIEW: no layout, pacing or coverage issues found.")
+        return sb.toString()
+    }
+
+    /** Design checks the agent can act on: size, overlap, coverage, pacing, sound. */
+    fun lint(): List<String> {
+        val w = ArrayList<String>()
+        val short = Math.min(width, height).toDouble()
+        val dur = duration()
+        class Seg(val s: Double, val e: Double)
+        val vis = ArrayList<Seg>()
+        var audioClips = 0
+        var videoAudio = false
+        val a = tracks()
+        for (i in 0 until a.length()) {
+            val tr = a.getJSONObject(i)
+            val cs = tr.getJSONArray("clips")
+            val texts = ArrayList<JSONObject>()
+            for (j in 0 until cs.length()) {
+                val c = cs.getJSONObject(j)
+                val kind = clipKind(tr, c)
+                val s = c.optDouble("start", 0.0); val d = c.optDouble("dur", 0.0)
+                val id = c.optString("id")
+                if (kind == "image" || kind == "video") vis.add(Seg(s, s + d))
+                if (kind == "audio") audioClips++
+                if (kind == "video" && c.optBoolean("hasAudio", false) && c.optDouble("volume", 1.0) > 0) videoAudio = true
+                if (kind == "text") {
+                    texts.add(c)
+                    val size = c.optDouble("size", 64.0)
+                    val txt = c.optString("text")
+                    if (size < short * 0.035) w.add("$id: text size ${size.toInt()}px is too small for a ${short.toInt()}px canvas (use at least ${(short * 0.045).toInt()})")
+                    val words = txt.trim().split(Regex("\\s+")).size
+                    if (words > 22) w.add("$id: $words words in one text clip is too much for a slide; split it")
+                    val x = c.optDouble("x", 0.5); val y = c.optDouble("y", 0.5)
+                    if (x < 0.02 || x > 0.98 || y < 0.02 || y > 0.98) w.add("$id: text centre is at the canvas edge (x $x, y $y)")
+                    val lines = txt.split("\n").size
+                    val est = size * 1.25 * lines
+                    if (y * height - est / 2 < 0 || y * height + est / 2 > height) w.add("$id: text block may run outside the canvas vertically")
+                    if (c.optString("anim", "none") == "none" && c.optString("trans", "none") == "none" && !c.has("kf") && d > 2.5) w.add("$id: text has no entrance animation (anim or trans)")
+                }
+                if (kind == "image" && d > 6.0 && !c.has("kf") && c.optString("anim", "none") == "none" && c.optDouble("kbz1", 1.0) == 1.0 && c.optDouble("kbz0", 1.0) == 1.0 && c.optDouble("w", 1.0) >= 0.9 && c.optDouble("h", 1.0) >= 0.9)
+                    w.add("$id: full-frame image is static for ${"%.1f".format(d)}s; add ken-burns (kbz1 1.15) or cut shorter")
+                if (kind == "image" && c.optDouble("opacity", 1.0) <= 0.02) w.add("$id: opacity is 0, the clip is invisible")
+            }
+            for (x in 0 until texts.size) for (y in x + 1 until texts.size) {
+                val p = texts[x]; val q = texts[y]
+                val ps = p.optDouble("start"); val pe = ps + p.optDouble("dur"); val qs = q.optDouble("start"); val qe = qs + q.optDouble("dur")
+                if (Math.min(pe, qe) - Math.max(ps, qs) > 0.3 && Math.abs(p.optDouble("y", 0.5) - q.optDouble("y", 0.5)) < 0.06 && Math.abs(p.optDouble("x", 0.5) - q.optDouble("x", 0.5)) < 0.3)
+                    w.add("${p.optString("id")} and ${q.optString("id")}: texts overlap in time and position (change y or timing)")
+            }
+        }
+        if (dur > 0 && vis.isNotEmpty()) {
+            vis.sortBy { it.s }
+            var cur = 0.0
+            for (sg in vis) { if (sg.s - cur > 0.4) w.add("no image or video from ${"%.1f".format(cur)}s to ${"%.1f".format(sg.s)}s (black background; add_background or media)"); cur = Math.max(cur, sg.e) }
+            if (dur - cur > 0.4) w.add("no image or video from ${"%.1f".format(cur)}s to ${"%.1f".format(dur)}s (black background)")
+        } else if (dur > 0 && vis.isEmpty()) w.add("nothing but text on a black background; add backgrounds (add_background) and graphics")
+        if (dur > 8 && audioClips == 0 && !videoAudio) w.add("no sound at all; add a music bed (search_media type audio, then add_clip audio with fadeIn, fadeOut, duck)")
+        if (dur > 20 && vis.size < dur / 8) w.add("only ${vis.size} visual clips in ${"%.0f".format(dur)}s; change the visual at least every 6 s")
+        return w
     }
 }
 
@@ -280,7 +361,25 @@ object Media {
 private val CLIP_KEYS = listOf("src", "text", "start", "dur", "in", "srcDur", "hasAudio", "srcW", "srcH", "x", "y", "w", "h", "scale",
     "fit", "anim", "color", "bg", "size", "weight", "volume", "kind", "speed", "rot", "opacity",
     "kbz0", "kbz1", "kbx0", "kbx1", "kby0", "kby1", "trans", "transDur", "bright", "contrast", "sat",
-    "align", "stroke", "strokeColor", "kf", "filter")
+    "align", "stroke", "strokeColor", "kf", "filter", "role", "fadeIn", "fadeOut", "duck", "layer", "shape", "radius", "color2", "angle", "typing", "wordAnim")
+
+/** Pure size math: aspect "W:H" (or explicit width/height) + resolution = short side. Multiples of 16, short side 240..1080. */
+fun canvasSize(aspect: String, w: Int, h: Int, res: Int, cur: Int): Pair<Int, Int>? {
+    fun r16(x: Double) = (Math.round(x / 16.0) * 16).toInt().coerceAtLeast(16)
+    if (aspect.isBlank() && w > 0 && h > 0) {
+        val a = w.toDouble() / h
+        if (a > 6 || a < 1.0 / 6) return null
+        val ww = w.coerceIn(160, 1920); val hh = h.coerceIn(160, 1920)
+        return r16(ww.toDouble()) to r16(hh.toDouble())
+    }
+    val m = Regex("""^\s*(\d+(?:\.\d+)?)\s*[:/xX]\s*(\d+(?:\.\d+)?)\s*$""").find(aspect) ?: return null
+    val aw = m.groupValues[1].toDouble(); val ah = m.groupValues[2].toDouble()
+    if (aw <= 0 || ah <= 0) return null
+    val ratio = aw / ah
+    if (ratio > 6 || ratio < 1.0 / 6) return null
+    val short = (if (res > 0) res else if (cur in 240..1080) cur else 720).coerceIn(240, 1080)
+    return if (ratio >= 1) r16(short * ratio) to r16(short.toDouble()) else r16(short.toDouble()) to r16(short / ratio)
+}
 
 private val MUTATING = listOf("add_track", "set_canvas", "add_clip", "update_clip", "delete_clip", "set_keyframes", "split_clip", "duplicate_clip")
 
@@ -295,12 +394,12 @@ fun Timeline.tool(name: String, a: JSONObject): String {
             else "ok: track " + addTrack(type, a.optString("name").ifBlank { null }).optString("id")
         }
         "set_canvas" -> {
-            val (w, h) = when (a.optString("aspect")) {
-                "16:9" -> 1280 to 720; "1:1" -> 720 to 720; "4:5" -> 720 to 900; "9:16" -> 720 to 1280
-                else -> return "error: aspect must be 9:16, 16:9, 1:1 or 4:5"
-            }
-            setCanvas(w, h, if (a.has("fps")) a.optInt("fps", 30) else null)
-            "ok: canvas ${w}x$h @${fps}fps"
+            val old = Math.min(width, height)
+            val sz = canvasSize(a.optString("aspect"), a.optInt("width", 0), a.optInt("height", 0), a.optInt("resolution", 0), old)
+                ?: return "error: aspect must look like W:H (9:16, 16:9, 1:1, 4:5, 4:3, 21:9 ...) or give width and height. resolution = short side in px (240-1080, default 720)"
+            scaleTextForCanvas(old, Math.min(sz.first, sz.second))
+            setCanvas(sz.first, sz.second, if (a.has("fps")) a.optInt("fps", 30) else null)
+            "ok: canvas ${sz.first}x${sz.second} @${fps}fps (preview and export use exactly this size)"
         }
         "add_clip" -> {
             val key = a.optString("track")
