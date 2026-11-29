@@ -336,7 +336,7 @@ class Compositor(private val projectDir: File) {
                 val c = cs.getJSONObject(ci)
                 val type = clipKind(tr, c)
                 // video tracks always sit at the bottom; earlier tracks are on top
-                val z = if (type == "video") (n - ti) else (n - ti) * 10
+                val z = if (type == "video") (n - ti) else (n - ti) * 10 + c.optInt("layer", 0).coerceIn(-9, 9)
                 try {
                     when (type) {
                         "image" -> {
@@ -406,14 +406,25 @@ class Compositor(private val projectDir: File) {
         val a = c.optString("anim", "none")
         val fadeIn = clamp(u / 0.4, 0.0, 1.0)
         val fadeOut = clamp((l.dur - u) / 0.4, 0.0, 1.0)
+        var maskT = 0f; var maskP = 1f
+        var animRot = 0.0
         when (a) {
+            "typewriter", "typewriter-rtl" -> {
+                val td = Math.max(0.3, num(c, "typing", Math.min(l.dur * 0.6, Math.max(0.5, c.optString("text").length * 0.06))))
+                maskT = if (a == "typewriter") 1f else 2f; maskP = clamp(u / td, 0.0, 1.0).toFloat(); op = fadeOut
+            }
+            "reveal-up" -> { maskT = 4f; maskP = outCubic(clamp(u / 0.6, 0.0, 1.0)).toFloat(); op = fadeOut }
+            "bounce" -> { ty = -Math.abs(Math.sin(u * Math.PI * 2.5)) * 50 * Math.exp(-u * 1.8); op = Math.min(fadeIn, fadeOut) }
+            "shake" -> { tx = Math.sin(u * 45) * 8 * clamp(1 - u / 0.7, 0.0, 1.0); op = Math.min(fadeIn, fadeOut) }
+            "pulse" -> { sc *= 1 + 0.06 * Math.sin(u * Math.PI * 2); op = Math.min(fadeIn, fadeOut) }
+            "float" -> { ty = Math.sin(u * 2.0) * 12; op = Math.min(fadeIn, fadeOut) }
+            "spin-in" -> { animRot = (1 - outCubic(clamp(u / 0.7, 0.0, 1.0))) * -180; sc *= 0.5 + 0.5 * outCubic(clamp(u / 0.7, 0.0, 1.0)); op = fadeOut }
             "fade" -> op = Math.min(fadeIn, fadeOut)
             "zoom" -> { sc *= 1 + 0.15 * (u / l.dur); op = Math.min(fadeIn, fadeOut) }
             "slide-up" -> { ty = (1 - outCubic(clamp(u / 0.5, 0.0, 1.0))) * 80; op = Math.min(fadeIn, fadeOut) }
             "slide-left" -> { tx = (1 - outCubic(clamp(u / 0.5, 0.0, 1.0))) * 140; op = Math.min(fadeIn, fadeOut) }
             "pop" -> { sc *= 0.6 + 0.4 * outBack(clamp(u / 0.45, 0.0, 1.0)); op = fadeOut }
         }
-        var maskT = 0f; var maskP = 1f
         // transition into the clip
         val tr = c.optString("trans", "none")
         if (tr != "none") {
@@ -440,7 +451,7 @@ class Compositor(private val projectDir: File) {
         if (kbz0 != 1.0 || kbz1 != 1.0) sc *= kbz0 + (kbz1 - kbz0) * kp
         tx += (num(c, "kbx0", 0.0) + (num(c, "kbx1", num(c, "kbx0", 0.0)) - num(c, "kbx0", 0.0)) * kp) * W
         ty += (num(c, "kby0", 0.0) + (num(c, "kby1", num(c, "kby0", 0.0)) - num(c, "kby0", 0.0)) * kp) * H
-        var rot = num(c, "rot", 0.0)
+        var rot = num(c, "rot", 0.0) + animRot
         op *= num(c, "opacity", 1.0)
         // user keyframes override the static values
         kfValue(c, "scale", u)?.let { sc = it * (sc / num(c, "scale", 1.0).let { b -> if (b == 0.0) 1.0 else b }) }
