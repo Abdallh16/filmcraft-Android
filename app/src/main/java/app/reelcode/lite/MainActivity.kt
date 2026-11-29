@@ -37,6 +37,7 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -261,8 +262,8 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         val attach = chip("📎") {}
         attach.setOnClickListener {
             val pm = PopupMenu(this, attach)
-            pm.menu.add(0, 1, 0, "Image"); pm.menu.add(0, 2, 1, "Video"); pm.menu.add(0, 3, 2, "Audio / music")
-            pm.setOnMenuItemClickListener { pick(when (it.itemId) { 1 -> "image"; 2 -> "video"; else -> "audio" }); true }
+            pm.menu.add(0, 1, 0, "Image"); pm.menu.add(0, 2, 1, "Video"); pm.menu.add(0, 3, 2, "Audio / music"); pm.menu.add(0, 4, 3, "File (any type)")
+            pm.setOnMenuItemClickListener { pick(when (it.itemId) { 1 -> "image"; 2 -> "video"; 4 -> "file"; else -> "audio" }); true }
             pm.show()
         }
         row.addView(attach, 0, LinearLayout.LayoutParams(-2, -2).also { it.rightMargin = dp(6) })
@@ -281,6 +282,8 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         toolsAdd.addView(tool("\uD83D\uDDBC", "صورة") { pick("image") })
         toolsAdd.addView(tool("T", "نص") { addTextDialog() })
         toolsAdd.addView(tool("\u266A", "صوت") { pick("audio") })
+        toolsAdd.addView(tool("CC", "ترجمة") { captionsDialog() })
+        toolsAdd.addView(tool("Aa", "خطوط") { fontListDialog() })
         toolsAdd.addView(tool("\u2630", "الطبقات") { showLayers() })
         toolsAdd.addView(tool("\u2795", "مسار") { trackTypeMenu() })
         toolsAdd.addView(tool("\uD83D\uDD07", "كتم") { toggleMute() })
@@ -569,6 +572,44 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         timelineView.invalidate(); overlay.invalidate(); updateTools()
     }
     override fun onCommit() { tl.save(); refreshAll() }
+    override fun onAddLane(type: String) {
+        when (type) { "text" -> addTextDialog(); "audio" -> pick("audio"); "video" -> pick("video"); else -> AlertDialog.Builder(this).setItems(arrayOf("صورة / Image", "فيديو / Video (overlay)", "شكل / Shape", "ملصق / Sticker & icons")) { _, w -> when (w) { 0 -> pick("image"); 1 -> pick("video"); else -> { showChat(); input.setText(if (w == 2) "أضف شكلاً جميلاً" else "أضف ملصقاً مناسباً"); } } }.show() }
+    }
+    private fun showChat() { showTab(true) }
+    override fun onJunction(clipId: String) {
+        val p = tl.findClip(clipId) ?: return
+        val names = arrayOf("none", "fade", "slide-left", "slide-right", "slide-up", "slide-down", "zoom-in", "zoom-out", "wipe-right", "wipe-left", "wipe-down", "wipe-up", "circle", "spin", "flip-x", "bounce-in", "drop", "blur-in", "glitch", "swipe-fade")
+        val cur = p.second.optString("trans", "none")
+        AlertDialog.Builder(this).setTitle("الانتقال / Transition").setSingleChoiceItems(names.map { if (it == "none") "بدون / none" else it }.toTypedArray(), Math.max(0, names.indexOf(cur))) { dlg, w ->
+            tl.snapshot()
+            if (names[w] == "none") { p.second.remove("trans") } else { p.second.put("trans", names[w]); if (!p.second.has("transDur")) p.second.put("transDur", 0.5) }
+            tl.save(); refreshAll(); dlg.dismiss()
+        }.setNegativeButton("Cancel", null).show()
+    }
+    override fun onCover() {
+        AlertDialog.Builder(this).setTitle("غلاف / Cover").setMessage("Save the frame at the playhead (" + "%.2f".format(java.util.Locale.US, curT) + "s) as the cover image (JPEG in Pictures/ReelCode).")
+            .setPositiveButton("Save") { _, _ ->
+                preview.capture(curT, 1080) { bmp ->
+                    runOnUiThread {
+                        if (bmp == null) { Toast.makeText(this, "Could not render the cover frame", Toast.LENGTH_LONG).show(); return@runOnUiThread }
+                        try {
+                            val name = "cover_" + (System.currentTimeMillis() / 1000) + ".jpg"
+                            val f = File(project.dir, name)
+                            f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                            tl.root.put("cover", curT); tl.save()
+                            var where = f.absolutePath
+                            try {
+                                val cv = android.content.ContentValues(); cv.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name); cv.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                                if (Build.VERSION.SDK_INT >= 29) cv.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ReelCode")
+                                val uri = contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
+                                if (uri != null) { contentResolver.openOutputStream(uri)?.use { o -> f.inputStream().use { it.copyTo(o) } }; where = "Pictures/ReelCode/$name" }
+                            } catch (_: Throwable) {}
+                            Toast.makeText(this, "Cover saved: $where", Toast.LENGTH_LONG).show()
+                        } catch (e: Throwable) { Toast.makeText(this, "Cover failed: ${e.message}", Toast.LENGTH_LONG).show() }
+                    }
+                }
+            }.setNegativeButton("Cancel", null).show()
+    }
 
     // ---------------------------------------------------------------- timeline actions
     private fun doUndo() {
@@ -648,6 +689,33 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         val t = tl.track(tid) ?: return
         tl.snapshot()
         t.put("muted", !t.optBoolean("muted", false)); tl.save(); refreshAll()
+    }
+
+    private fun captionsDialog() {
+        val box = LinearLayout(this); box.orientation = LinearLayout.VERTICAL; box.setPadding(dp(16), dp(8), dp(16), dp(8))
+        val e = EditText(this); e.hint = "سطر لكل جملة / one line per caption"; e.minLines = 3; box.addView(e)
+        val styles = Gen.STYLES.split("|").toTypedArray()
+        val sp = android.widget.Spinner(this); sp.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, styles); box.addView(sp)
+        val d = EditText(this); d.hint = "seconds per line"; d.setText("2.5"); d.inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL; box.addView(d)
+        AlertDialog.Builder(this).setTitle("ترجمة / Captions").setView(box).setPositiveButton("Add") { _, _ ->
+            val txt = e.text.toString().trim(); if (txt.isEmpty()) return@setPositiveButton
+            val per = d.text.toString().toDoubleOrNull() ?: 2.5
+            val lines = txt.split('\n').filter { it.isNotBlank() }
+            val st = curT
+            val a = JSONObject().put("style", styles[sp.selectedItemPosition]).put("text", txt).put("start", st).put("dur", per * lines.size)
+            Thread {
+                val r = try { agent.gen.addCaptions(a) } catch (t: Throwable) { "error: ${t.message}" }
+                runOnUiThread { if (r.startsWith("error")) addBubble("error", r) else android.widget.Toast.makeText(this, r.take(80), android.widget.Toast.LENGTH_SHORT).show(); refreshAll() }
+            }.start()
+        }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun fontListDialog() {
+        val names = Fonts.names().toTypedArray()
+        AlertDialog.Builder(this).setTitle("Fonts").setItems(names) { _, i ->
+            val r = tl.tool("set_font", JSONObject().put("name", names[i]))
+            android.widget.Toast.makeText(this, r.take(80), android.widget.Toast.LENGTH_SHORT).show(); refreshAll()
+        }.show()
     }
 
     private fun addTextDialog() {
@@ -782,7 +850,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     private fun pick(kind: String) {
         pickKind = kind
         val i = Intent(Intent.ACTION_GET_CONTENT)
-        i.type = when (kind) { "video" -> "video/*"; "image" -> "image/*"; else -> "audio/*" }
+        i.type = when (kind) { "video" -> "video/*"; "image" -> "image/*"; "file" -> "*/*"; else -> "audio/*" }
         i.addCategory(Intent.CATEGORY_OPENABLE)
         i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         startActivityForResult(Intent.createChooser(i, "Add $kind"), 7)
@@ -831,6 +899,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                 var start = curT
                 for (src in added) {
                     val f = project.resolve(src) ?: continue
+                    if (kind == "file") { pendingAdded.add(src); continue }
                     val mi = Media.info(f)
                     val a = JSONObject().put("track", kind).put("kind", kind).put("src", src).put("start", start)
                     val dur = mi.optDouble("duration", 0.0)
@@ -843,7 +912,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                     pendingAdded.add(src)
                 }
                 refreshAll()
-                if (added.isNotEmpty()) addBubble("tool", "Added: " + added.joinToString(", "))
+                if (added.isNotEmpty()) addBubble("tool", (if (kind == "file") "Attached (agent can read it): " else "Added: ") + added.joinToString(", "))
             }
         }.start()
     }
@@ -1006,6 +1075,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             latch.await(30, TimeUnit.MINUTES)
             return result
         }
+        if (name == "inspect_frames") return inspectFrames(args)
         Session.main.post {
             try {
                 stopPlayback()
@@ -1020,6 +1090,51 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         }
         latch.await(30, TimeUnit.SECONDS)
         return result
+    }
+
+    /** Vision sub-agent: render a few small frames from the GL compositor and ask a separate vision model for a short critique. Optional and never fatal. */
+    private fun inspectFrames(args: JSONObject): String {
+        if (!prefs.visionOn) return "error: vision check is switched off in Settings. Use check_timeline instead."
+        val base = if (prefs.visionBase.isNotEmpty()) prefs.visionBase else prefs.baseUrl
+        val key = if (prefs.visionKey.isNotEmpty()) prefs.visionKey else prefs.apiKey
+        val model = if (prefs.visionModel.isNotEmpty()) prefs.visionModel else "nvidia/nemotron-3.5-super-vl-120b-a12b"
+        if (key.isEmpty() || base.isEmpty()) return "error: no vision key configured (Settings > Vision). Use check_timeline instead."
+        val ts = ArrayList<Double>()
+        val arr = args.optJSONArray("times")
+        if (arr != null) for (i in 0 until Math.min(4, arr.length())) ts.add(arr.optDouble(i, 0.0))
+        if (ts.isEmpty()) ts.add(0.0)
+        val d = tl.duration()
+        val content = JSONArray()
+        val focus = args.optString("focus")
+        content.put(JSONObject().put("type", "text").put("text",
+            "You are a strict video-editing QA reviewer. Canvas ${tl.width}x${tl.height}. These are ${ts.size} frames at times " + ts.joinToString(", ") { "%.1fs".format(java.util.Locale.US, it) } + " of a ${"%.1f".format(java.util.Locale.US, d)}s video. " +
+            "For each frame list concrete problems only: text overlapping other text or faces, unreadable or low-contrast text, text cut off or outside the frame, empty or black areas, ugly or repetitive background, mismatched style, wrong Arabic direction or broken Arabic letters, awkward layout. " +
+            "Then say what to change (which element, which direction). Max 120 words. If it looks fine say OK. " + (if (focus.isNotEmpty()) "Focus: $focus" else "")))
+        var got = 0
+        for (t in ts) {
+            val latch = CountDownLatch(1)
+            var jpg: ByteArray? = null
+            Session.main.post {
+                try { preview.capture(t.coerceIn(0.0, Math.max(0.0, d - 0.01)), 480) { bmp ->
+                    if (bmp != null) { val bo = java.io.ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.JPEG, 70, bo); jpg = bo.toByteArray(); bmp.recycle() }
+                    latch.countDown() } } catch (_: Throwable) { latch.countDown() }
+            }
+            latch.await(8, TimeUnit.SECONDS)
+            val b = jpg ?: continue
+            got++
+            content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64," + android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP))))
+        }
+        if (got == 0) return "error: could not render frames (preview not ready). Continue with check_timeline."
+        val body = JSONObject().put("model", model).put("max_tokens", 500).put("temperature", 0.2)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+        return try {
+            val (code, text) = Http.request("$base/chat/completions", key, body.toString(), 90000)
+            if (code !in 200..299) { DebugLog.log("vision HTTP $code ${text.take(200)}"); "error: vision model HTTP $code (${text.take(160)}). Not blocking: continue with check_timeline." }
+            else {
+                val msg = JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
+                "vision review of $got frame(s): " + msg.optString("content").trim().take(1500)
+            }
+        } catch (e: Throwable) { "error: vision call failed (${e.javaClass.simpleName}: ${e.message}). Not blocking: continue with check_timeline." }
     }
 
     // ---------------------------------------------------------------- export
@@ -1207,6 +1322,12 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         val kUnsplash = field("Unsplash Access Key (photos)", prefs.keyOf("unsplash"), true)
         val kFreesound = field("Freesound API key (sound effects + music)", prefs.keyOf("freesound"), true)
         val kGiphy = field("Giphy API key (animated stickers/clips, \"Powered by GIPHY\")", prefs.keyOf("giphy"), true)
+        val vsep = TextView(this); vsep.text = "Vision checker (optional): a separate model that looks at a few rendered frames and critiques layout. Leave base URL and key empty to reuse the main provider."; vsep.textSize = 12f; vsep.setPadding(0, dp(12), 0, 0)
+        col.addView(vsep)
+        val vOn = field("Vision on/off (on or off)", if (prefs.visionOn) "on" else "off", false)
+        val vBase = field("Vision base URL (empty = same as above)", prefs.visionBase, false)
+        val vKey = field("Vision API key (empty = same key)", prefs.visionKey, true)
+        val vModel = field("Vision model (empty = nvidia/nemotron-3.5-super-vl-120b-a12b)", prefs.visionModel, false)
         val fetch = chip("Fetch models") {}
         fetch.setOnClickListener {
             prefs.baseUrl = base.text.toString(); prefs.apiKey = key.text.toString()
@@ -1237,6 +1358,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                 prefs.ctxOverride = ctxOv.text.toString().trim().toIntOrNull() ?: 0
                 prefs.outOverride = outOv.text.toString().trim().toIntOrNull() ?: 0
                 prefs.effort = eff.text.toString()
+                prefs.visionOn = vOn.text.toString().trim().lowercase() != "off"; prefs.visionBase = vBase.text.toString(); prefs.visionKey = vKey.text.toString(); prefs.visionModel = vModel.text.toString()
                 prefs.setKey("pexels", kPexels.text.toString()); prefs.setKey("pixabay", kPixabay.text.toString())
                 prefs.setKey("unsplash", kUnsplash.text.toString()); prefs.setKey("freesound", kFreesound.text.toString()); prefs.setKey("giphy", kGiphy.text.toString())
             }
