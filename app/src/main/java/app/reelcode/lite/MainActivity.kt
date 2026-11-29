@@ -72,8 +72,6 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     private var playing = false
     private var playStartMs = 0L
     private var playStartT = 0.0
-    private var busy = false
-    private var exporting = false
     private var waiting: TextView? = null
     private var lastUserText = ""
     private var pickKind = ""
@@ -99,27 +97,37 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrashLog.install(this)
-        prefs = Prefs(this)
-        project = Project(this)
-        tl = Timeline(project)
-        agent = Agent(prefs, project, this)
+        Session.init(this, this)
+        prefs = Session.prefs
+        project = Session.project
+        tl = Session.tl
+        agent = Session.agent
+        exporter = Session.exporter
+        Session.ui = this
         audio = AudioPreview(project.dir, handler)
-        exporter = Exporter(project.dir, handler)
         buildUi()
         for ((role, text) in agent.displayHistory()) addBubble(role, text)
         refreshAll()
-        if (Build.VERSION.SDK_INT in 23..28 &&
-            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 1)
+        val need = ArrayList<String>()
+        if (Build.VERSION.SDK_INT in 23..28 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) need.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) need.add("android.permission.POST_NOTIFICATIONS")
+        if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
+        Notif.ensureChannels(this)
+        if (Session.busy) {
+            // an agent turn is still running in the background: show it again
+            setBusyUi(true)
+            waiting = addBubble("tool", Session.status.ifEmpty { "…" })
         }
+        if (intent?.getBooleanExtra("open_debug", false) == true) showDebug()
         val crash = CrashLog.take(this)
         if (crash != null) showCrash(crash)
         if (prefs.apiKey.isEmpty() || prefs.model.isEmpty()) addBubble("tool", "افتح ⋯ ثم الإعدادات لإدخال الرابط والمفتاح والنموذج.\nOpen ⋯ > Settings to set base URL, key and model.")
     }
 
-    override fun onResume() { super.onResume(); preview.onResume() }
-    override fun onPause() { super.onPause(); stopPlayback(); preview.onPause() }
-    override fun onDestroy() { audio.stop(); super.onDestroy() }
+    override fun onResume() { super.onResume(); Session.foreground = true; preview.onResume() }
+    override fun onPause() { super.onPause(); Session.foreground = false; stopPlayback(); preview.onPause() }
+    override fun onDestroy() { audio.stop(); if (Session.ui === this) Session.ui = null; super.onDestroy() }
+    override fun onNewIntent(i: Intent?) { super.onNewIntent(i); setIntent(i) }
 
     private fun showCrash(text: String) {
         val tv = TextView(this)
@@ -249,7 +257,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         input.maxLines = 4
         input.textSize = 15f
         row.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        sendBtn = chip("Send", ACCENT, Color.WHITE) { onSend(null) }
+        sendBtn = chip("Send", ACCENT, Color.WHITE) { if (Session.busy) stopTurn() else onSend(null) }
         row.addView(sendBtn, LinearLayout.LayoutParams(-2, -2).also { it.leftMargin = dp(6) })
         inputRow = row
         root.addView(row)
@@ -274,17 +282,29 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         m.menu.add(0, 2, 1, "Canvas size")
         m.menu.add(0, 3, 2, "Clear chat")
         m.menu.add(0, 4, 3, "New project")
+        m.menu.add(0, 5, 4, "Debug log")
         m.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> showSettings()
                 2 -> canvasDialog()
-                3 -> { agent.clear(); chatList.removeAllViews() }
+                3 -> { resetTurn(); agent.clear(); chatList.removeAllViews() }
+                5 -> showDebug()
                 4 -> AlertDialog.Builder(this).setTitle("New project?").setMessage("Clears the timeline (Undo can bring it back).")
-                    .setPositiveButton("Clear") { _, _ -> tl.reset(); refreshAll() }.setNegativeButton("Cancel", null).show()
+                    .setPositiveButton("Clear") { _, _ -> resetTurn(); tl.reset(); refreshAll() }.setNegativeButton("Cancel", null).show()
             }
             true
         }
         m.show()
+    }
+
+    /** Cancel any running agent turn and clear all in-flight state (used by clear chat / new project). */
+    private fun resetTurn() {
+        if (Session.busy) { Session.gen++; agent.cancel(); Session.busy = false; Notif.end(Session.app) }
+        waiting?.let { chatList.removeView(it) }
+        waiting = null
+        setBusyUi(false)
+        pendingAdded.clear()
+        DebugLog.log("state reset (clear chat / new project)")
     }
 
     private fun canvasDialog() {
@@ -388,7 +408,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
 
     private fun togglePlay() { if (playing) stopPlayback() else startPlayback() }
     private fun startPlayback() {
-        if (exporting || tl.duration() <= 0) return
+        if (Session.exporting || tl.duration() <= 0) return
         if (curT >= tl.duration() - 0.05) curT = 0.0
         playing = true
         playBtn.text = "⏸"
@@ -585,7 +605,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                     val dur = mi.optDouble("duration", 0.0)
                     if (dur > 0) { a.put("srcDur", dur); a.put("dur", dur) } else a.put("dur", 3.0)
                     if (mi.optBoolean("hasAudio", false)) a.put("hasAudio", true)
-                    if (kind == "image") { a.put("kbz0", 1.0); a.put("kbz1", 1.12) }
+                    
                     val r = tl.tool("add_clip", a)
                     selectLastAdded(r)
                     start += a.optDouble("dur", 3.0)
@@ -627,9 +647,27 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     }
 
     // ---------------------------------------------------------------- chat
+    private fun setBusyUi(b: Boolean) {
+        sendBtn.text = if (b) "Stop" else "Send"
+        sendBtn.background = bg(if (b) 0xFFDC2626.toInt() else ACCENT, 18)
+    }
+
+    private fun stopTurn() {
+        Session.gen++
+        agent.cancel()
+        Session.busy = false
+        Notif.end(Session.app)
+        waiting?.let { chatList.removeView(it) }
+        waiting = null
+        setBusyUi(false)
+        DebugLog.log("turn stopped by user")
+        addBubble("tool", "⏹ Stopped. Your project is unchanged except for steps that already finished.")
+    }
+
     private fun onSend(retryText: String?) {
         val text = (retryText ?: input.text.toString()).trim()
-        if (text.isEmpty() || busy) return
+        if (text.isEmpty()) return
+        if (Session.busy) { Toast.makeText(this, "The agent is still working. Press Stop first.", Toast.LENGTH_SHORT).show(); return }
         if (prefs.apiKey.isEmpty() || prefs.model.isEmpty() || prefs.baseUrl.isEmpty()) { showSettings(); return }
         lastUserText = text
         var msg = text
@@ -640,46 +678,95 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         pendingAdded.clear()
         val resume = retryText != null && agent.canResume()
         if (retryText == null) { input.setText(""); addBubble("user", text) }
-        busy = true
-        sendBtn.alpha = 0.5f
-        val w = addBubble("tool", "…")
+        val gen = ++Session.gen
+        Session.busy = true
+        Session.status = "💭 starting…"
+        Session.startedAt = System.currentTimeMillis()
+        setBusyUi(true)
+        Notif.begin(Session.app, "Agent is working…")
+        DebugLog.log("turn start gen=$gen resume=$resume text=${text.take(80)}")
+        val w = addBubble("tool", Session.status)
         waiting = w
-        Thread {
-            try {
-                val reply = if (resume) agent.resume() else agent.send(msg)
-                runOnUiThread {
-                    chatList.removeView(w)
-                    if (reply.isNotEmpty()) addBubble("assistant", reply)
-                }
-            } catch (e: Throwable) {
-                pendingAdded.addAll(0, sentAdded)
-                runOnUiThread {
-                    chatList.removeView(w)
-                    val timeout = e is java.net.SocketTimeoutException || (e.message ?: "").contains("timeout", true)
-                    val ar = if (timeout) "انتهت مهلة الاتصال بالنموذج. تأكد من الإنترنت أو جرّب نموذجاً أسرع، ثم اضغط إعادة المحاولة. المشروع محفوظ."
-                    else if (e is HttpStatusException && e.code == 429) "المزوّد يحدّ عدد الطلبات (429). انتظر قليلاً ثم اضغط إعادة المحاولة، سيكمل من حيث توقف دون تكرار."
-                    else "حدث خطأ في الاتصال بالنموذج. المشروع محفوظ."
-                    addActionBubble("$ar\n(${e.javaClass.simpleName}: ${e.message})", "إعادة المحاولة / Retry" to { onSend(text) })
-                }
-            } finally {
-                runOnUiThread { busy = false; sendBtn.alpha = 1f; waiting = null }
+        val ag = agent
+        // watchdog: a turn can never run (or stay silent) longer than 12 minutes
+        Session.main.postDelayed({
+            if (Session.gen == gen && Session.busy) {
+                ag.cancel()
+                finishTurn(gen, text, sentAdded, null, java.io.IOException("the turn took longer than 12 minutes and was stopped"))
             }
+        }, 12 * 60 * 1000L)
+        Thread {
+            var reply: String? = null
+            var err: Throwable? = null
+            try { reply = if (resume) ag.resume() else ag.send(msg) } catch (e: Throwable) { err = e }
+            Session.main.post { finishTurn(gen, text, sentAdded, reply, err) }
         }.start()
     }
 
+    /** Main thread. Every turn ends here with either a reply or an error message. */
+    private fun finishTurn(gen: Int, text: String, sentAdded: List<String>, reply: String?, err: Throwable?) {
+        if (gen != Session.gen) return        // stopped or superseded
+        Session.gen++                          // closes the watchdog for this turn
+        Session.busy = false
+        Notif.end(Session.app)
+        val ui = Session.ui
+        if (ui != null) ui.showTurnResult(text, sentAdded, reply, err)
+        val bg = ui == null || !Session.foreground
+        if (bg) {
+            if (err != null) Notif.result(Session.app, "ReelCode: error", (err.message ?: err.javaClass.simpleName))
+            else Notif.result(Session.app, "ReelCode: done", (reply ?: "").ifBlank { "The agent finished." })
+        }
+    }
+
+    fun showTurnResult(text: String, sentAdded: List<String>, reply: String?, e: Throwable?) {
+        waiting?.let { chatList.removeView(it) }
+        waiting = null
+        setBusyUi(false)
+        if (e == null) {
+            val r = (reply ?: "").trim()
+            if (r.isNotEmpty()) addBubble("assistant", r) else addBubble("error", "The agent finished without any text. The timeline may have changed: check it. (see ⋯ > Debug log)")
+            return
+        }
+        if (e is Agent.CancelledException) return
+        DebugLog.log("turn error: ${e.javaClass.simpleName}: ${e.message}")
+        pendingAdded.addAll(0, sentAdded)
+        val timeout = e is java.net.SocketTimeoutException || (e.message ?: "").contains("timeout", true) || (e.message ?: "").contains("took longer")
+        val ar = if (timeout) "انتهت مهلة الاتصال بالنموذج. تأكد من الإنترنت أو جرّب نموذجاً أسرع، ثم اضغط إعادة المحاولة. المشروع محفوظ."
+        else if (e is HttpStatusException && e.code == 429) "المزوّد يحدّ عدد الطلبات (429). انتظر قليلاً ثم اضغط إعادة المحاولة، سيكمل من حيث توقف دون تكرار."
+        else if (e is Agent.EmptyReplyException) "النموذج أرسل رداً فارغاً. جرّب إعادة المحاولة أو نموذجاً آخر."
+        else "حدث خطأ أثناء الاتصال بالنموذج. المشروع محفوظ."
+        addActionBubble("$ar\n(${e.javaClass.simpleName}: ${e.message})", "إعادة المحاولة / Retry" to { onSend(text) }, "Debug log" to { showDebug() })
+    }
+
+    private fun showDebug() {
+        val tv = TextView(this)
+        tv.text = DebugLog.dump().ifEmpty { "(empty)" }
+        tv.setTextIsSelectable(true); tv.textSize = 10f
+        tv.setPadding(dp(10), dp(8), dp(10), dp(8))
+        val sv = ScrollView(this); sv.addView(tv)
+        sv.post { sv.fullScroll(View.FOCUS_DOWN) }
+        AlertDialog.Builder(this).setTitle("Debug log").setView(sv)
+            .setPositiveButton("Copy") { _, _ ->
+                (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("log", DebugLog.dump()))
+                Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("Clear") { _, _ -> DebugLog.clear() }
+            .setNegativeButton("Close", null).show()
+    }
+
     override fun say(text: String) { runOnUiThread { addBubble("tool", text) } }
-    override fun progress(text: String) { runOnUiThread { waiting?.text = text } }
+    override fun progress(text: String) { Session.status = text; Session.main.post { waiting?.text = text }; Notif.update(Session.app, text) }
 
     // ---------------------------------------------------------------- Host.exec
     override fun exec(name: String, args: JSONObject): String {
         val latch = CountDownLatch(1)
         var result = "error: timed out"
         if (name == "render_video") {
-            runOnUiThread { startExport(args.optString("name", "reel")) { r -> result = r; latch.countDown() } }
+            Session.main.post { startExport(args.optString("name", "reel")) { r -> result = r; latch.countDown() } }
             latch.await(30, TimeUnit.MINUTES)
             return result
         }
-        runOnUiThread {
+        Session.main.post {
             try {
                 stopPlayback()
                 result = tl.tool(name, args)
@@ -693,7 +780,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
 
     // ---------------------------------------------------------------- export
     private fun startExportUi() {
-        if (exporting) { exporter.cancel(); return }
+        if (Session.exporting) { exporter.cancel(); return }
         startExport("reel_" + (System.currentTimeMillis() / 1000)) { }
     }
 
@@ -719,10 +806,10 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     }
 
     private fun startExport(rawName: String, finish: (String) -> Unit) {
-        if (exporting) { finish("error: already exporting"); return }
+        if (Session.exporting) { finish("error: already exporting"); return }
         if (tl.duration() <= 0.0) { finish("error: timeline is empty"); addBubble("error", "Timeline is empty."); return }
         stopPlayback()
-        exporting = true
+        Session.exporting = true
         exportBtn.text = "Cancel"
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val name = rawName.replace(Regex("[^A-Za-z0-9_-]"), "_").ifEmpty { "reel" }
@@ -730,20 +817,33 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         val snap = JSONObject(tl.root.toString())
         val spec = pickAudioSpec()
         val progLine = addBubble("tool", "Exporting 0%")
-        exporter.start(snap, tmp, spec, { f, total -> progLine.text = "Exporting ${f * 100 / total}%" }) { res ->
-            exporting = false
+        Notif.begin(Session.app, "Exporting video 0%")
+        DebugLog.log("export start ${snap.optInt("width")}x${snap.optInt("height")} dur=${tl.duration()}")
+        var lastPct = -1
+        exporter.start(snap, tmp, spec, { f, total ->
+            val pct = f * 100 / Math.max(1, total)
+            progLine.text = "Exporting $pct%"
+            if (pct != lastPct && pct % 5 == 0) { lastPct = pct; Notif.update(Session.app, "Exporting video $pct%") }
+        }) { res ->
+            Notif.end(Session.app)
+            DebugLog.log("export finished: " + res.take(160))
+            Session.exporting = false
             exportBtn.text = "Export"
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             chatList.removeView(progLine)
             if (!res.startsWith("ok:")) {
                 addBubble("error", res)
+                if (!Session.foreground) Notif.result(Session.app, "ReelCode: export failed", res)
                 finish(res)
             } else {
                 val stats = res.substringAfter('|')
+                Notif.begin(Session.app, "Saving to Gallery…")
                 Thread {
                     val saved = saveToGallery(tmp, name)
-                    runOnUiThread {
+                    Notif.end(Session.app)
+                    Session.main.post {
                         val where = saved.first
+                        if (!Session.foreground) Notif.result(Session.app, "ReelCode: video saved", "Saved to $where. Tap to open.", saved.second)
                         addActionBubble("✅ تم الحفظ في المعرض / Saved to Gallery: $where\n$stats",
                             "Open" to { openVideo(saved.second) }, "Share" to { shareVideo(saved.second) })
                         Toast.makeText(this, "Saved: $where", Toast.LENGTH_LONG).show()
