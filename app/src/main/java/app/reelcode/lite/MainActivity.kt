@@ -886,9 +886,18 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                         if (c.moveToFirst() && ix >= 0) name = c.getString(ix) ?: name
                     }
                     name = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    if (name.startsWith(".")) name = "f" + name
                     var dest = File(project.dir, "assets/$name")
                     dest.parentFile?.mkdirs()
-                    contentResolver.openInputStream(u)?.use { ins -> dest.outputStream().use { ins.copyTo(it) } }
+                    var k = 1
+                    while (dest.exists()) { dest = File(project.dir, "assets/${k++}_$name") }
+                    try {
+                        var total = 0L
+                        contentResolver.openInputStream(u)?.use { ins -> dest.outputStream().use { o ->
+                            val buf = ByteArray(65536)
+                            while (true) { val r = ins.read(buf); if (r < 0) break; total += r; if (total > 500_000_000L) throw RuntimeException("file is larger than 500 MB"); o.write(buf, 0, r) }
+                        } }
+                    } catch (e: Throwable) { try { dest.delete() } catch (_: Throwable) {}; throw e }
                     if (kind == "image") dest = shrinkImage(dest)
                     added.add("assets/" + dest.name)
                 } catch (e: Throwable) {
