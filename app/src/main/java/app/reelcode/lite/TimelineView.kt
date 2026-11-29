@@ -74,7 +74,6 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
             val f = d.scaleFactor
             val focusSec = tOf(d.focusX)
             pps = (pps * f).coerceIn(20f, 500f)
-            scrollSec = Math.max(0.0, focusSec - (d.focusX - labelW) / pps)
             scaling = true
             invalidate(); return true
         }
@@ -84,10 +83,13 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
         fun onSeek(t: Double)
         fun onSelect()
         fun onCommit()
+        fun onAddLane(type: String)
+        fun onJunction(clipId: String)
+        fun onCover()
     }
 
     private val d = resources.displayMetrics.density
-    private val labelW = 80 * d
+    private val labelW = 96 * d
     private val rulerH = 28 * d
     private val rowH = 64 * d
     private val handleW = 24 * d
@@ -122,8 +124,34 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
         "text" -> 0xFFF59E0B.toInt(); else -> 0xFFA855F7.toInt()
     }
 
-    private fun xOf(t: Double) = labelW + ((t - scrollSec) * pps).toFloat()
-    private fun tOf(x: Float) = (x - labelW) / pps + scrollSec
+    /** VN style: the playhead is fixed at the centre of the lane area and the timeline scrolls under it. */
+    private fun cx() = labelW + (width - labelW) / 2f
+    private fun xOf(t: Double) = cx() + ((t - playhead) * pps).toFloat()
+    private fun tOf(x: Float) = (x - cx()) / pps + playhead
+    private var origPlayhead = 0.0
+    private var pendingSel: JSONObject? = null
+    private var pendingRow = 0
+
+    private fun hint(type: String) = when (type) { "text" -> "اضغط لإضافة نص / ترجمة"; "image" -> "اضغط لإضافة ملصق / تراكب"; "video" -> "اضغط لإضافة فيديو"; else -> "اضغط لإضافة موسيقى" }
+
+    /** Junction "+" markers: between touching clips (transition) and after the last clip of a track (add more). */
+    private inline fun forJunctions(block: (x: Float, cy: Float, clip: JSONObject?, type: String, row: Int) -> Unit) {
+        val tracks = tl.tracks()
+        for (i in 0 until tracks.length()) {
+            val tr = tracks.getJSONObject(i); val type = tr.optString("type"); if (type == "audio" || type == "text") continue
+            val cs = tr.getJSONArray("clips"); val list = ArrayList<JSONObject>()
+            for (j in 0 until cs.length()) list.add(cs.getJSONObject(j))
+            if (list.isEmpty()) continue
+            list.sortBy { it.optDouble("start", 0.0) }
+            val cy = rulerH + i * rowH + rowH / 2
+            for (k in 1 until list.size) {
+                val a = list[k - 1]; val b = list[k]
+                if (Math.abs(a.optDouble("start", 0.0) + a.optDouble("dur", 0.0) - b.optDouble("start", 0.0)) < 0.08) block(xOf(b.optDouble("start", 0.0)), cy, b, type, i)
+            }
+            val last = list.last()
+            if (type == "video") block(xOf(last.optDouble("start", 0.0) + last.optDouble("dur", 0.0)) + 22 * d, cy, null, type, i)
+        }
+    }
 
     override fun onMeasure(w: Int, h: Int) {
         val rows = Math.max(1, tl.tracks().length())
@@ -131,8 +159,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
     }
 
     fun followPlayhead() {
-        val x = xOf(playhead)
-        if (x > width - 40 * d || x < labelW) scrollSec = Math.max(0.0, playhead - 1.0)
+        invalidate()
     }
 
     override fun onDraw(c: Canvas) {
@@ -146,6 +173,12 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
             val tr = tracks.getJSONObject(i)
             val type = tr.optString("type")
             val cs = tr.getJSONArray("clips")
+            if (cs.length() == 0) {
+                paint.color = 0xFF2A3040.toInt()
+                c.drawRoundRect(RectF(labelW + 8 * d, top + 6 * d, width - 8 * d, top + rowH - 6 * d), 8 * d, 8 * d, paint)
+                text.color = 0xFF8B93A5.toInt(); text.textSize = 13 * d
+                c.drawText(hint(type), labelW + 22 * d, top + rowH / 2 + 5 * d, text); text.textSize = 12 * d
+            }
             for (j in 0 until cs.length()) {
                 val cl = cs.getJSONObject(j)
                 val x0 = xOf(cl.optDouble("start", 0.0))
@@ -202,8 +235,10 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                     c.drawRoundRect(RectF(rect.left, rect.top, rect.left + 12 * d, rect.bottom), 6 * d, 6 * d, paint)
                     c.drawRoundRect(RectF(rect.right - 12 * d, rect.top, rect.right, rect.bottom), 6 * d, 6 * d, paint)
                     paint.color = 0xFF374151.toInt()
-                    c.drawRoundRect(RectF(rect.left + 5 * d, gy, rect.left + 7 * d, gy + gh), d, d, paint)
-                    c.drawRoundRect(RectF(rect.right - 7 * d, gy, rect.right - 5 * d, gy + gh), d, d, paint)
+                    text.color = 0xFF374151.toInt(); text.textSize = 16 * d; text.textAlign = Paint.Align.CENTER
+                    c.drawText("\u2212", rect.left + 6 * d, (rect.top + rect.bottom) / 2 + 6 * d, text)
+                    c.drawText("+", rect.right - 6 * d, (rect.top + rect.bottom) / 2 + 6 * d, text)
+                    text.textAlign = Paint.Align.LEFT; text.textSize = 12 * d
                 }
                 c.save()
                 c.clipRect(rect.left + 12 * d, rect.top, rect.right - 12 * d, rect.bottom)
@@ -219,6 +254,12 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                 c.drawText(badge(kind) + "  " + label.substringBeforeLast('.') + extra, rect.left + 14 * d, rect.bottom - 4 * d, text)
                 text.textSize = 12 * d
                 c.restore()
+                if (rect.width() > 46 * d) {
+                    val dtxt = String.format(java.util.Locale.US, "%.1f", cl.optDouble("dur", 0.0))
+                    text.textSize = 10 * d; val tw = text.measureText(dtxt)
+                    paint.color = 0xCC000000.toInt(); c.drawRoundRect(RectF(Math.max(rect.left, x0) + 14 * d, rect.top + 4 * d, Math.max(rect.left, x0) + 14 * d + tw + 10 * d, rect.top + 18 * d), 7 * d, 7 * d, paint)
+                    text.color = 0xFFFFFFFF.toInt(); c.drawText(dtxt, Math.max(rect.left, x0) + 19 * d, rect.top + 15 * d, text); text.textSize = 12 * d
+                }
                 // keyframe diamonds
                 val kf = cl.optJSONObject("kf")
                 if (kf != null) {
@@ -249,15 +290,20 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
             c.drawCircle(24 * d, cy, 14 * d, paint)
             text.color = 0xFFFFFFFF.toInt(); text.textSize = 13 * d; text.textAlign = Paint.Align.CENTER
             c.drawText(badge(tr.optString("type")), 24 * d, cy + 5 * d, text)
+            paint.color = 0xFFFFFFFF.toInt(); c.drawCircle(36 * d, cy + 11 * d, 7 * d, paint)
+            text.color = 0xFF111827.toInt(); text.textSize = 12 * d; c.drawText("+", 36 * d, cy + 15 * d, text)
+            if (tr.optString("type") == "video") {
+                paint.color = 0xFF2F3544.toInt(); c.drawRoundRect(RectF(50 * d, top + 8 * d, labelW - 4 * d, top + rowH - 8 * d), 8 * d, 8 * d, paint)
+                text.color = 0xFFE5E7EB.toInt(); text.textSize = 10 * d; c.drawText("\u270E", 73 * d, cy - 2 * d, text); c.drawText("غلاف", 73 * d, cy + 12 * d, text)
+            }
             text.textAlign = Paint.Align.LEFT; text.textSize = 12 * d
-            if (tr.optBoolean("muted", false)) { text.color = 0xFFF87171.toInt(); text.textSize = 10 * d; c.drawText("muted", 42 * d, cy + 4 * d, text); text.textSize = 12 * d }
-            else { text.color = 0xFF9CA3AF.toInt(); text.textSize = 10 * d; c.drawText(tr.optString("name").take(8), 42 * d, cy + 4 * d, text); text.textSize = 12 * d }
+            if (tr.optBoolean("muted", false)) { text.color = 0xFFF87171.toInt(); text.textSize = 9 * d; text.textAlign = Paint.Align.CENTER; c.drawText("muted", 24 * d, cy - 18 * d, text); text.textAlign = Paint.Align.LEFT; text.textSize = 12 * d }
         }
         // ruler
         paint.color = 0xFF14161B.toInt()
         c.drawRect(0f, 0f, width.toFloat(), rulerH, paint)
         text.color = 0xFF9CA3AF.toInt()
-        var s = Math.floor(scrollSec).toInt()
+        var s = Math.max(0.0, Math.floor(tOf(labelW))).toInt()
         val step = if (pps < 40) 5 else if (pps < 70) 2 else 1
         s -= s % step
         while (xOf(s.toDouble()) < width) {
@@ -271,15 +317,21 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
         }
         paint.color = 0xFF2B2E38.toInt()
         c.drawRect(0f, 0f, labelW, rulerH, paint)
-        // playhead
-        val px = xOf(playhead)
-        if (px >= labelW) {
-            paint.color = 0xFFEF4444.toInt()
-            c.drawRect(px - 1 * d, 0f, px + 1 * d, height.toFloat(), paint)
-            val p = Path()
-            p.moveTo(px - 7 * d, 0f); p.lineTo(px + 7 * d, 0f); p.lineTo(px, 10 * d); p.close()
-            c.drawPath(p, paint)
+        // junction markers
+        forJunctions { x, cy, clip, _, _ ->
+            if (x > labelW - 4 * d && x < width + 10 * d) {
+                paint.color = if (clip != null && clip.optString("trans", "none") != "none") 0xFFFDE047.toInt() else 0xFFFFFFFF.toInt()
+                c.drawCircle(x, cy, 11 * d, paint)
+                text.color = 0xFF111827.toInt(); text.textSize = 15 * d; text.textAlign = Paint.Align.CENTER
+                c.drawText(if (clip != null && clip.optString("trans", "none") != "none") "\u22C8" else "+", x, cy + 5.5f * d, text)
+                text.textAlign = Paint.Align.LEFT; text.textSize = 12 * d
+            }
         }
+        // fixed centre playhead
+        val px = cx()
+        paint.color = 0xFFFFFFFF.toInt()
+        c.drawRect(px - 1 * d, 0f, px + 1 * d, height.toFloat(), paint)
+        c.drawCircle(px, 4 * d, 4 * d, paint)
     }
 
     private fun rowAt(y: Float): Int {
@@ -312,19 +364,34 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x; downY = e.y; moved = false
-                origScroll = scrollSec
+                origScroll = scrollSec; origPlayhead = playhead
                 val row = rowAt(e.y)
+                var jhit: JSONObject? = null; var jend: String? = null
+                forJunctions { x, cy, clip, type, _ -> if (Math.abs(e.x - x) < 16 * d && Math.abs(e.y - cy) < 20 * d) { if (clip != null) jhit = clip else jend = type } }
                 if (e.y < rulerH && e.x > labelW) {
                     mode = Mode.SCRUB
-                    playhead = Math.max(0.0, tOf(e.x)); cb.onSeek(playhead); invalidate()
+                } else if (jhit != null) {
+                    mode = Mode.NONE; cb.onJunction(jhit!!.optString("id"))
+                } else if (jend != null) {
+                    mode = Mode.NONE; cb.onAddLane(jend!!)
                 } else if (e.x < labelW && row >= 0) {
-                    selTrack = tl.tracks().getJSONObject(row).optString("id")
+                    val trk = tl.tracks().getJSONObject(row)
+                    selTrack = trk.optString("id")
                     selClip = null
                     mode = Mode.NONE
+                    if (trk.optString("type") == "video" && e.x > 50 * d) cb.onCover() else cb.onAddLane(trk.optString("type"))
                     cb.onSelect(); invalidate()
+                } else if (row >= 0 && e.x > labelW && tl.tracks().getJSONObject(row).getJSONArray("clips").length() == 0) {
+                    mode = Mode.NONE; cb.onAddLane(tl.tracks().getJSONObject(row).optString("type"))
                 } else {
                     val cl = clipAt(row, e.x)
-                    if (cl != null && e.x > labelW) {
+                    pendingSel = null
+                    if (cl != null && e.x > labelW && cl.optString("id") != selClip) {
+                        // an unselected clip: dragging scrolls the timeline, a tap selects it (VN behaviour)
+                        pendingSel = cl; pendingRow = row
+                        mode = Mode.PAN
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    } else if (cl != null && e.x > labelW) {
                         selClip = cl.optString("id")
                         selTrack = tl.tracks().getJSONObject(row).optString("id")
                         dragClip = cl; dragTrackIdx = row
@@ -347,8 +414,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                 val dx = e.x - downX
                 if (Math.abs(dx) > 6 * d || Math.abs(e.y - downY) > 6 * d) moved = true
                 when (mode) {
-                    Mode.SCRUB -> { playhead = Math.max(0.0, tOf(e.x)); cb.onSeek(playhead); invalidate() }
-                    Mode.PAN -> { scrollSec = Math.max(0.0, origScroll - dx / pps); invalidate() }
+                    Mode.SCRUB, Mode.PAN -> { playhead = Math.max(0.0, origPlayhead - dx / pps); cb.onSeek(playhead); invalidate() }
                     Mode.MOVE -> { val c = dragClip; if (c != null && moved) {
                         c.put("start", snap(Math.max(0.0, origStart + dx / pps), origDur))
                         invalidate() } }
@@ -370,9 +436,11 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (mode == Mode.PAN && !moved) {
-                    selClip = null
-                    playhead = Math.max(0.0, tOf(e.x)); cb.onSeek(playhead); cb.onSelect()
+                    val p = pendingSel
+                    if (p != null) { selClip = p.optString("id"); selTrack = tl.tracks().getJSONObject(pendingRow).optString("id"); cb.onSelect() }
+                    else { selClip = null; cb.onSelect() }
                 }
+                pendingSel = null
                 if ((mode == Mode.MOVE || mode == Mode.TRIM_L || mode == Mode.TRIM_R) && moved) {
                     // moving to another track of the same type
                     if (mode == Mode.MOVE) maybeChangeTrack(e.y)
