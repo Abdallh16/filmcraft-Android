@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.media.ExifInterface
+import android.os.Build
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -201,6 +202,8 @@ class GlLayer(
     val start = clip.optDouble("start", 0.0)
     val dur = clip.optDouble("dur", 3.0)
     var dead = false
+    var curFrame = -1
+    var lastText: String? = null
 }
 
 /** Draws the whole timeline for time t with one GL pass. Create/use/release on one GL thread. */
@@ -218,18 +221,33 @@ class Compositor(private val projectDir: File) {
     var canvasW = 720
     var canvasH = 1280
     var error: String? = null
+    /** Clips that were skipped (bad image, decode failure). Reported, never fatal: the export continues without them. */
+    var warn: String? = null
 
     private val vsh = "attribute vec2 aPos; attribute vec2 aUv; uniform mat4 uMvp; uniform mat4 uTex; uniform vec2 uUvS; uniform vec2 uUvO; varying vec2 vUv; varying vec2 vQ;" +
         "void main(){ vQ = aPos + 0.5; gl_Position = uMvp*vec4(aPos,0.0,1.0); vUv = (uTex*vec4(aUv*uUvS+uUvO,0.0,1.0)).xy; }"
-    private val adj = "uniform vec3 uAdj; uniform vec3 uTint; uniform float uAdjOn; uniform vec2 uMask; varying vec2 vQ;" +
+    private val adj = "uniform vec3 uAdj; uniform vec3 uTint; uniform float uAdjOn; uniform vec2 uMask; varying vec2 vQ; uniform vec4 uKey; uniform vec4 uMask2; uniform vec4 uCrop; uniform float uBlur;" +
+        "float mask2(){ float t = uMask2.x; if (t < 0.5) return 1.0; float inv = step(9.5, t); t -= inv * 10.0; float s = max(uMask2.y, 0.002); float asp = uMask2.w; vec2 p = vQ; float m = 1.0;" +
+        "if (t < 1.5) { vec2 q = (p - 0.5) * vec2(asp, 1.0); float r = 0.5 * min(asp, 1.0); m = 1.0 - smoothstep(-s, s, length(q) - r); }" +
+        "else if (t < 2.5) { float d = (length((p - 0.5) / 0.5) - 1.0) * 0.5; m = 1.0 - smoothstep(-s, s, d); }" +
+        "else if (t < 3.5) { vec2 hs = vec2(asp, 1.0) * 0.5; vec2 q = abs(p - 0.5) * vec2(asp, 1.0) - (hs - uMask2.z); float d = length(max(q, 0.0)) - uMask2.z + min(max(q.x, q.y), 0.0); m = 1.0 - smoothstep(-s, s, d); }" +
+        "else if (t < 4.5) { float d = (abs(p.x - 0.5) + abs(p.y - 0.5) - 0.5); m = 1.0 - smoothstep(-s, s, d); }" +
+        "else if (t < 5.5) { m = smoothstep(0.0, s * 4.0, p.x) * smoothstep(0.0, s * 4.0, 1.0 - p.x); }" +
+        "else if (t < 6.5) { m = smoothstep(0.0, s * 4.0, p.y) * smoothstep(0.0, s * 4.0, 1.0 - p.y); }" +
+        "else { float d = length((p - 0.5) / 0.5); m = 1.0 - smoothstep(1.0 - s * 6.0, 1.0, d); }" +
+        "return mix(m, 1.0 - m, inv); }" +
+        "float cropm(){ return step(uCrop.x, vQ.x) * step(vQ.x, 1.0 - uCrop.z) * step(uCrop.y, vQ.y) * step(vQ.y, 1.0 - uCrop.w); }" +
+        "float keyA(vec3 rgb){ vec3 k = uKey.rgb; float cb1 = -0.169*rgb.r - 0.331*rgb.g + 0.5*rgb.b; float cr1 = 0.5*rgb.r - 0.419*rgb.g - 0.081*rgb.b; float cb2 = -0.169*k.r - 0.331*k.g + 0.5*k.b; float cr2 = 0.5*k.r - 0.419*k.g - 0.081*k.b; float dist = length(vec2(cb1 - cb2, cr1 - cr2)); return smoothstep(uKey.w, uKey.w * 1.6 + 0.02, dist); }" +
         "float maskv(){ if (uMask.x < 0.5) return 1.0; float p = uMask.y; float e = 0.02; float d;" +
         "if (uMask.x < 1.5) d = vQ.x; else if (uMask.x < 2.5) d = 1.0 - vQ.x; else if (uMask.x < 3.5) d = vQ.y; else if (uMask.x < 4.5) d = 1.0 - vQ.y; else d = length(vQ - 0.5) / 0.75;" +
         "return 1.0 - smoothstep(p - e, p + e, d); }" +
         "vec3 adjust(vec3 c){ c = c*uTint; c = (c-0.5)*uAdj.y+0.5+uAdj.x; float l = dot(c, vec3(0.299,0.587,0.114)); return clamp(mix(vec3(l), c, uAdj.z), 0.0, 1.0); }"
     private val fsh2d = "precision mediump float; varying vec2 vUv; uniform sampler2D uS; uniform float uA;" + adj +
-        "void main(){ vec4 c = texture2D(uS,vUv); if (uAdjOn > 0.5 && c.a > 0.001) { c.rgb = adjust(c.rgb / c.a) * c.a; } gl_FragColor = c*uA*maskv(); }"
+        "vec4 smp(vec2 uv){ if (uBlur <= 0.0) return texture2D(uS, uv); vec4 s = vec4(0.0); for (int i = -2; i <= 2; i++) { for (int j = -2; j <= 2; j++) { s += texture2D(uS, uv + vec2(float(i), float(j)) * uBlur * 0.5); } } return s / 25.0; }" +
+        "void main(){ vec4 c = smp(vUv); if (uKey.w > 0.0 && c.a > 0.001) { c *= keyA(c.rgb / c.a); } if (uAdjOn > 0.5 && c.a > 0.001) { c.rgb = adjust(c.rgb / c.a) * c.a; } gl_FragColor = c*uA*maskv()*mask2()*cropm(); }"
     private val fshOes = "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 vUv; uniform samplerExternalOES uS; uniform float uA;" + adj +
-        "void main(){ vec4 c = texture2D(uS,vUv); if (uAdjOn > 0.5) { c.rgb = adjust(c.rgb); } gl_FragColor = vec4(c.rgb*uA, uA)*maskv(); }"
+        "vec4 smp(vec2 uv){ if (uBlur <= 0.0) return texture2D(uS, uv); vec4 s = vec4(0.0); for (int i = -2; i <= 2; i++) { for (int j = -2; j <= 2; j++) { s += texture2D(uS, uv + vec2(float(i), float(j)) * uBlur * 0.5); } } return s / 25.0; }" +
+        "void main(){ vec4 c = smp(vUv); float ka = 1.0; if (uKey.w > 0.0) { ka = keyA(c.rgb); } if (uAdjOn > 0.5) { c.rgb = adjust(c.rgb); } gl_FragColor = vec4(c.rgb*ka*uA, ka*uA)*maskv()*mask2()*cropm(); }"
 
     private fun compile(type: Int, src: String): Int {
         val s = GLES20.glCreateShader(type)
@@ -289,9 +307,24 @@ class Compositor(private val projectDir: File) {
         BitmapFactory.decodeFile(f.absolutePath, op)
         var ss = 1
         while (op.outWidth / (ss * 2) >= maxSide || op.outHeight / (ss * 2) >= maxSide) ss *= 2
-        val o2 = BitmapFactory.Options()
-        o2.inSampleSize = ss
-        var bmp = BitmapFactory.decodeFile(f.absolutePath, o2) ?: throw RuntimeException("cannot decode ${f.name}")
+        var bmp: Bitmap? = null
+        var tries = 0
+        while (bmp == null && tries < 3) {
+            try {
+                val o2 = BitmapFactory.Options(); o2.inSampleSize = ss * (1 shl tries)
+                bmp = BitmapFactory.decodeFile(f.absolutePath, o2)
+            } catch (_: OutOfMemoryError) {}
+            tries++
+        }
+        if (bmp == null && Build.VERSION.SDK_INT >= 28) {
+            try { bmp = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(f)) { d, info, _ ->
+                d.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE)
+                val m = Math.max(info.size.width, info.size.height); if (m > maxSide) d.setTargetSampleSize(Math.max(1, m / maxSide)) } } catch (_: Throwable) {}
+        }
+        if (bmp == null) {
+            try { val bytes = f.readBytes(); if (bytes.size > 100) bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) } catch (_: Throwable) {}
+        }
+        if (bmp == null) throw RuntimeException("image invalid or unsupported (${f.name}, ${f.length()} bytes). Replace it with another image")
         try {
             val ex = ExifInterface(f.absolutePath)
             val m = GMatrix()
@@ -303,10 +336,47 @@ class Compositor(private val projectDir: File) {
             }
             if (!m.isIdentity) bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
         } catch (_: Throwable) {}
-        return bmp
+        return bmp!!
     }
 
     private fun parseColor(s: String?, d: Int): Int = try { if (s.isNullOrBlank()) d else Color.parseColor(s.trim()) } catch (_: Throwable) { d }
+
+    /** Text with optional per-word colours: hl = index of the highlighted word, *word* markup = emphasis colour, upper = uppercase. */
+    private fun styledText(c: JSONObject, hlCol: Int, emCol: Int): CharSequence {
+        var t = c.optString("text", "")
+        if (c.optBoolean("upper", false)) t = t.uppercase()
+        val sb = android.text.SpannableStringBuilder()
+        val words = t.split(' ')
+        val hl = if (c.has("hl")) c.optInt("hl", -1) else -1
+        var wi = 0
+        for ((i, w0) in words.withIndex()) {
+            var w = w0; var em = false
+            if (w.length > 2 && w.startsWith("*") && w.endsWith("*")) { w = w.substring(1, w.length - 1); em = true }
+            else if (w.contains('*')) w = w.replace("*", "")
+            val st = sb.length
+            sb.append(w)
+            if (w.isNotEmpty()) {
+                if (wi == hl) sb.setSpan(android.text.style.ForegroundColorSpan(hlCol), st, sb.length, 0)
+                else if (em) sb.setSpan(android.text.style.ForegroundColorSpan(emCol), st, sb.length, 0)
+                wi++
+            }
+            if (i < words.size - 1) sb.append(' ')
+        }
+        return sb
+    }
+
+    /** Animated number text: the string for clip-relative time u. */
+    private fun counterText(c: JSONObject, u: Double, dur: Double): String? {
+        val ct = c.optJSONObject("counter") ?: return null
+        val from = ct.optDouble("from", 0.0); val to = ct.optDouble("to", 100.0)
+        val over = Math.max(0.2, ct.optDouble("over", dur * 0.8))
+        val p = ease(ct.optString("ease", "out"), clamp(u / over, 0.0, 1.0))
+        val v = from + (to - from) * p
+        val dec = ct.optInt("decimals", 0).coerceIn(0, 4)
+        var s = if (ct.optBoolean("commas", true)) String.format(java.util.Locale.US, "%,.${dec}f", v) else String.format(java.util.Locale.US, "%.${dec}f", v)
+        if (ct.optBoolean("arabicDigits", false)) s = s.map { ch -> if (ch in '0'..'9') ('\u0660' + (ch - '0')) else if (ch == '.') '\u066B' else if (ch == ',') '\u066C' else ch }.joinToString("")
+        return ct.optString("prefix") + s + ct.optString("suffix")
+    }
 
     private fun renderText(c: JSONObject): Bitmap {
         val size = num(c, "size", 64.0).toFloat()
@@ -318,10 +388,12 @@ class Compositor(private val projectDir: File) {
         p.typeface = Fonts.get(c.optString("font"), boldW) ?: (if (!boldW) Typeface.DEFAULT else Typeface.DEFAULT_BOLD)
         val bg = c.optString("bg", "")
         val pad = if (bg.isNotEmpty()) (size * 0.3f) else (size * 0.2f)
-        if (bg.isEmpty()) p.setShadowLayer(size * 0.12f, 0f, size * 0.04f, 0x99000000.toInt())
+        val glow = c.optString("glow", "")
+        if (glow.isNotEmpty()) p.setShadowLayer(size * 0.35f, 0f, 0f, parseColor(glow, Color.CYAN))
+        else if (bg.isEmpty() && !c.optBoolean("noShadow", false)) p.setShadowLayer(size * 0.12f, 0f, size * 0.04f, 0x99000000.toInt())
         val inner = (width - 2 * pad).toInt().coerceAtLeast(16)
         @Suppress("DEPRECATION")
-        val lay = StaticLayout(c.optString("text", ""), p, inner, (when (c.optString("align", "center")) { "left" -> Layout.Alignment.ALIGN_NORMAL; "right" -> Layout.Alignment.ALIGN_OPPOSITE; else -> Layout.Alignment.ALIGN_CENTER }), 1.2f, 0f, false)
+        val lay = StaticLayout(styledText(c, parseColor(c.optString("hlColor"), 0xFFFFD60A.toInt()), parseColor(c.optString("emphColor"), 0xFFFFD60A.toInt())), p, inner, (when (c.optString("align", "center")) { "left" -> Layout.Alignment.ALIGN_NORMAL; "right" -> Layout.Alignment.ALIGN_OPPOSITE; else -> Layout.Alignment.ALIGN_CENTER }), 1.2f, 0f, false)
         val bw = (inner + 2 * pad).toInt()
         val bh = (lay.height + 2 * pad).toInt().coerceIn(8, 4096)
         val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
@@ -332,6 +404,9 @@ class Compositor(private val projectDir: File) {
             cv.drawRoundRect(0f, 0f, bw.toFloat(), bh.toFloat(), size * 0.25f, size * 0.25f, bp)
         }
         cv.translate(pad, pad)
+        if (c.optString("color2").isNotEmpty() && !c.has("hl") && !c.optString("text").contains('*')) {
+            try { p.shader = android.graphics.LinearGradient(0f, 0f, 0f, lay.height.toFloat(), p.color, parseColor(c.optString("color2"), p.color), android.graphics.Shader.TileMode.CLAMP) } catch (_: Throwable) {}
+        }
         val sw = num(c, "stroke", 0.0).toFloat()
         if (sw > 0f) {
             val keepColor = p.color
@@ -347,7 +422,7 @@ class Compositor(private val projectDir: File) {
     fun rebuild(root: JSONObject) {
         for (l in layers) freeLayer(l)
         layers.clear()
-        error = null
+        error = null; warn = null
         canvasW = root.optInt("width", 720)
         canvasH = root.optInt("height", 1280)
         val tracks = root.getJSONArray("tracks")
@@ -370,6 +445,14 @@ class Compositor(private val projectDir: File) {
                             layers.add(GlLayer(type, c, z, upload(bmp), false, bmp.width, bmp.height, null))
                             bmp.recycle()
                         }
+                        "seq" -> {
+                            val f = File(projectDir, c.optString("src"))
+                            val bmp = loadImage(f, Math.max(canvasW, canvasH))
+                            val gl = GlLayer("seq", c, z, upload(bmp), false, bmp.width, bmp.height, null)
+                            gl.curFrame = 0
+                            layers.add(gl)
+                            bmp.recycle()
+                        }
                         "text" -> {
                             val bmp = renderText(c)
                             layers.add(GlLayer(type, c, z, upload(bmp), false, bmp.width, bmp.height, null))
@@ -383,7 +466,7 @@ class Compositor(private val projectDir: File) {
                         else -> {}
                     }
                 } catch (e: Throwable) {
-                    error = "${c.optString("id")}: ${e.javaClass.simpleName}: ${e.message}"
+                    warn = (warn?.let { it + "\n" } ?: "") + "skipped ${c.optString("id")}: ${e.javaClass.simpleName}: ${e.message}"
                 }
             }
         }
@@ -415,12 +498,53 @@ class Compositor(private val projectDir: File) {
             if (u < 0 || u >= l.dur) continue
             try { drawLayer(l, t, u) } catch (e: Throwable) {
                 l.dead = true
-                error = "${l.clip.optString("id")}: ${e.javaClass.simpleName}: ${e.message}"
+                warn = (warn?.let { it + "\n" } ?: "") + "skipped ${l.clip.optString("id")}: ${e.javaClass.simpleName}: ${e.message}"
             }
         }
     }
 
+    /** Source time after a speed ramp: integral of the keyframed speed over clip time u. */
+    private fun rampTime(c: JSONObject, u: Double): Double {
+        var t = 0.0; var s = 0.0
+        while (s < u) { val h = Math.min(0.05, u - s); t += (kfValue(c, "speed", s + h / 2) ?: 1.0).coerceIn(0.05, 8.0) * h; s += h }
+        return t
+    }
+
+    private fun updateDynamic(l: GlLayer, u: Double) {
+        val c = l.clip
+        if (l.type == "seq") {
+            val n = Math.max(1, c.optInt("frames", 1)); val fps = Math.max(1.0, c.optDouble("fps", 15.0))
+            var fi = (u * fps).toInt()
+            fi = if (c.optBoolean("loop", true)) fi % n else Math.min(n - 1, fi)
+            if (c.optBoolean("reverse", false)) fi = n - 1 - fi
+            if (fi != l.curFrame) {
+                val f = File(projectDir, String.format(java.util.Locale.US, c.optString("pattern"), fi + 1))
+                if (f.exists()) {
+                    val bmp = loadImage(f, Math.max(canvasW, canvasH))
+                    GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, l.texId)
+                    GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                    bmp.recycle()
+                }
+                l.curFrame = fi
+            }
+        } else if (l.type == "text" && c.has("counter")) {
+            val s = counterText(c, u, l.dur)
+            if (s != null && s != l.lastText) {
+                l.lastText = s
+                val c2 = JSONObject(c.toString()); c2.put("text", s); c2.remove("counter")
+                val bmp = renderText(c2)
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, l.texId)
+                GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
+                l.srcW = bmp.width; l.srcH = bmp.height
+                bmp.recycle()
+            }
+        }
+    }
+
+    private fun maskType(n: String): Float = when (n) { "circle" -> 1f; "ellipse" -> 2f; "rounded", "rect" -> 3f; "diamond" -> 4f; "feather-x" -> 5f; "feather-y" -> 6f; "vignette" -> 7f; else -> 0f }
+
     private fun drawLayer(l: GlLayer, t: Double, u: Double) {
+        updateDynamic(l, u)
         val c = l.clip
         val W = canvasW.toDouble()
         val H = canvasH.toDouble()
@@ -433,6 +557,7 @@ class Compositor(private val projectDir: File) {
         val fadeOut = clamp((l.dur - u) / 0.4, 0.0, 1.0)
         var maskT = 0f; var maskP = 1f
         var animRot = 0.0
+        var trBlur = 0.0
         when (a) {
             "typewriter", "typewriter-rtl" -> {
                 val td = Math.max(0.3, num(c, "typing", Math.min(l.dur * 0.6, Math.max(0.5, c.optString("text").length * 0.06))))
@@ -468,6 +593,13 @@ class Compositor(private val projectDir: File) {
                 "wipe-down" -> { maskT = 3f; maskP = p.toFloat() }
                 "wipe-up" -> { maskT = 4f; maskP = p.toFloat() }
                 "circle" -> { maskT = 5f; maskP = p.toFloat() }
+                "spin" -> { animRot += (1 - p) * -240; sc *= 0.3 + 0.7 * p; op *= p }
+                "flip-x" -> { sc *= Math.max(0.02, Math.abs(Math.cos((1 - p) * Math.PI / 2))); op *= p }
+                "bounce-in" -> { sc *= outBack(clamp(u / td, 0.0, 1.0)).coerceAtLeast(0.01); op *= Math.min(1.0, p * 3) }
+                "drop" -> { ty -= (1 - outBack(clamp(u / td, 0.0, 1.0))) * H * 0.6; op *= Math.min(1.0, p * 3) }
+                "blur-in" -> { trBlur = (1 - p) * 0.12; op *= p }
+                "glitch" -> { tx += Math.sin(u * 90) * W * 0.04 * (1 - p); op *= if (((u * 30).toInt() % 3) == 0) 0.4 else p }
+                "swipe-fade" -> { tx += (1 - p) * W * 0.3; op *= p }
             }
         }
         // ken burns (images mostly): zoom and pan from start to end over the clip
@@ -512,7 +644,8 @@ class Compositor(private val projectDir: File) {
         var texM = ident
         if (l.oes) {
             val vsrc = l.video!!
-            vsrc.frameAt(((u * num(c, "speed", 1.0) + num(c, "in", 0.0)) * 1_000_000).toLong())
+            val srcT = if (c.optJSONObject("kf")?.has("speed") == true) rampTime(c, u) + num(c, "in", 0.0) else u * num(c, "speed", 1.0) + num(c, "in", 0.0)
+            vsrc.frameAt((srcT * 1_000_000).toLong())
             texM = vsrc.texMatrix
         }
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "uMvp"), 1, false, mvp, 0)
@@ -520,7 +653,15 @@ class Compositor(private val projectDir: File) {
         GLES20.glUniform2f(GLES20.glGetUniformLocation(prog, "uUvS"), us, vs)
         GLES20.glUniform2f(GLES20.glGetUniformLocation(prog, "uUvO"), uo, vo)
         GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uA"), clamp(op, 0.0, 1.0).toFloat())
-        var br = num(c, "bright", 0.0); var ct = num(c, "contrast", 1.0); var sa2 = num(c, "sat", 1.0)
+        var br = kfValue(c, "bright", u) ?: num(c, "bright", 0.0); var ct = kfValue(c, "contrast", u) ?: num(c, "contrast", 1.0); var sa2 = kfValue(c, "sat", u) ?: num(c, "sat", 1.0)
+        val blurV = (kfValue(c, "blur", u) ?: num(c, "blur", 0.0)) + trBlur
+        val kc = c.optString("keyColor")
+        val kcol = if (kc.isNotEmpty()) parseColor(kc, Color.GREEN) else 0
+        GLES20.glUniform4f(GLES20.glGetUniformLocation(prog, "uKey"), Color.red(kcol) / 255f, Color.green(kcol) / 255f, Color.blue(kcol) / 255f, if (kc.isNotEmpty()) num(c, "keySim", 0.18).toFloat() else 0f)
+        val mt = maskType(c.optString("mask")) + (if (c.optBoolean("maskInv", false)) 10f else 0f)
+        GLES20.glUniform4f(GLES20.glGetUniformLocation(prog, "uMask2"), if (c.optString("mask").isEmpty()) 0f else mt, num(c, "maskSoft", 0.02).toFloat(), num(c, "maskR", 0.15).toFloat(), (dw / Math.max(1.0, dh)).toFloat())
+        GLES20.glUniform4f(GLES20.glGetUniformLocation(prog, "uCrop"), (kfValue(c, "cropL", u) ?: num(c, "cropL", 0.0)).toFloat(), (kfValue(c, "cropT", u) ?: num(c, "cropT", 0.0)).toFloat(), (kfValue(c, "cropR", u) ?: num(c, "cropR", 0.0)).toFloat(), (kfValue(c, "cropB", u) ?: num(c, "cropB", 0.0)).toFloat())
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uBlur"), (blurV * 0.04).toFloat().coerceIn(0f, 0.08f))
         var tr3 = floatArrayOf(1f, 1f, 1f)
         when (c.optString("filter", "none")) {
             "bw" -> sa2 *= 0.0
@@ -546,7 +687,14 @@ class Compositor(private val projectDir: File) {
         GLES20.glVertexAttribPointer(aPos, 2, GLES20.GL_FLOAT, false, 0, posBuf)
         GLES20.glEnableVertexAttribArray(aUv)
         GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, 0, if (l.oes) uvBufFlip else uvBuf)
+        val blend = c.optString("blend", "normal")
+        if (blend != "normal") when (blend) {
+            "add", "lighten" -> GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE)
+            "screen" -> GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_COLOR)
+            "multiply", "darken" -> GLES20.glBlendFunc(GLES20.GL_DST_COLOR, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        }
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        if (blend != "normal") GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
         GLES20.glDisableVertexAttribArray(aPos)
         GLES20.glDisableVertexAttribArray(aUv)
     }
