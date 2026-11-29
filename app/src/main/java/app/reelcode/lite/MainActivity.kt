@@ -179,7 +179,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         bar.gravity = Gravity.CENTER_VERTICAL
         bar.setPadding(dp(8), dp(6), dp(8), dp(6))
         bar.setBackgroundColor(C_BG)
-        bar.addView(chip("\u2039") { finish() }, LinearLayout.LayoutParams(-2, -2))
+        bar.addView(chip("\u2039") { leaveToProjects() }, LinearLayout.LayoutParams(-2, -2))
         bar.addView(chip("?") { showSkills() }, LinearLayout.LayoutParams(-2, -2).also { it.leftMargin = dp(6) })
         canvasBtn = TextView(this)
         canvasBtn.textSize = 14f; canvasBtn.setTextColor(C_TXT); canvasBtn.gravity = Gravity.CENTER; canvasBtn.setSingleLine(true)
@@ -284,6 +284,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         toolsAdd.addView(tool("\u266A", "صوت") { pick("audio") })
         toolsAdd.addView(tool("CC", "ترجمة") { captionsDialog() })
         toolsAdd.addView(tool("Aa", "خطوط") { fontListDialog() })
+        toolsAdd.addView(tool("\uD83D\uDCE6", "حزم") { packsDialog() })
         toolsAdd.addView(tool("\u2630", "الطبقات") { showLayers() })
         toolsAdd.addView(tool("\u2795", "مسار") { trackTypeMenu() })
         toolsAdd.addView(tool("\uD83D\uDD07", "كتم") { toggleMute() })
@@ -578,7 +579,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     private fun showChat() { showTab(true) }
     override fun onJunction(clipId: String) {
         val p = tl.findClip(clipId) ?: return
-        val names = arrayOf("none", "fade", "slide-left", "slide-right", "slide-up", "slide-down", "zoom-in", "zoom-out", "wipe-right", "wipe-left", "wipe-down", "wipe-up", "circle", "spin", "flip-x", "bounce-in", "drop", "blur-in", "glitch", "swipe-fade")
+        val names = (listOf("none", "fade", "slide-left", "slide-right", "slide-up", "slide-down", "zoom-in", "zoom-out", "wipe-right", "wipe-left", "wipe-down", "wipe-up", "circle", "spin", "flip-x", "bounce-in", "drop", "blur-in", "glitch", "swipe-fade") + Registry.transitionNames()).toTypedArray()
         val cur = p.second.optString("trans", "none")
         AlertDialog.Builder(this).setTitle("الانتقال / Transition").setSingleChoiceItems(names.map { if (it == "none") "بدون / none" else it }.toTypedArray(), Math.max(0, names.indexOf(cur))) { dlg, w ->
             tl.snapshot()
@@ -690,6 +691,33 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         tl.snapshot()
         t.put("muted", !t.optBoolean("muted", false)); tl.save(); refreshAll()
     }
+
+    private fun packsDialog() {
+        val ps = Registry.packList()
+        val labels = ps.map { it.second + "  (" + it.third + ")" }.toMutableList()
+        labels.add(0, "\u2795 استيراد حزمة (json / zip)")
+        AlertDialog.Builder(this).setTitle("الحزم / Packs: transitions, elements, sounds, captions").setItems(labels.toTypedArray()) { _, i ->
+            if (i == 0) {
+                val it2 = Intent(Intent.ACTION_GET_CONTENT); it2.type = "*/*"; it2.addCategory(Intent.CATEGORY_OPENABLE)
+                startActivityForResult(Intent.createChooser(it2, "Pack"), 9)
+            } else {
+                val p = ps[i - 1]
+                AlertDialog.Builder(this).setTitle(p.second).setMessage(p.third).setPositiveButton("حذف الحزمة") { _, _ -> Registry.removePack(p.first); Toast.makeText(this, "تم", Toast.LENGTH_SHORT).show() }.setNegativeButton("إغلاق", null).show()
+            }
+        }.show()
+    }
+
+    private fun leaveToProjects() {
+        // save a thumbnail of the first frame, then go back to the project list
+        val id = project.id
+        val latch = CountDownLatch(1)
+        try { preview.capture(0.0, 240) { bmp ->
+            if (bmp != null) try { Projects.thumb(this, id).outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) } } catch (_: Throwable) {}
+            latch.countDown() } } catch (_: Throwable) { latch.countDown() }
+        Thread { latch.await(2, TimeUnit.SECONDS); runOnUiThread { try { tl.save() } catch (_: Throwable) {}; startActivity(Intent(this, ProjectsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)); finish() } }.start()
+    }
+
+    override fun onBackPressed() { leaveToProjects() }
 
     private fun captionsDialog() {
         val box = LinearLayout(this); box.orientation = LinearLayout.VERTICAL; box.setPadding(dp(16), dp(8), dp(16), dp(8))
@@ -867,6 +895,21 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                 if (txt.isBlank()) Toast.makeText(this, "File is empty", Toast.LENGTH_LONG).show()
                 else { Skills.upsert(this, null, nm, txt.take(20000)); Toast.makeText(this, "Skill imported: $nm", Toast.LENGTH_LONG).show(); showSkills() }
             } catch (e: Throwable) { Toast.makeText(this, "Import failed: ${e.message}", Toast.LENGTH_LONG).show() }
+            return
+        }
+        if (requestCode == 9 && resultCode == RESULT_OK && data?.data != null) {
+            val u = data.data!!
+            Thread {
+                val res = try {
+                    var nm = "pack"
+                    contentResolver.query(u, null, null, null, null)?.use { c -> val ix = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (c.moveToFirst() && ix >= 0) nm = c.getString(ix) ?: nm }
+                    val tmp = File(cacheDir, "pack_import.tmp")
+                    var total = 0L
+                    contentResolver.openInputStream(u)?.use { ins -> tmp.outputStream().use { o -> val buf = ByteArray(65536); while (true) { val r = ins.read(buf); if (r < 0) break; total += r; if (total > 150_000_000L) throw RuntimeException("file larger than 150 MB"); o.write(buf, 0, r) } } }
+                    val r = Registry.install(tmp, nm); tmp.delete(); r
+                } catch (e: Throwable) { "error: ${e.message}" }
+                runOnUiThread { addBubble(if (res.startsWith("error")) "error" else "tool", res) }
+            }.start()
             return
         }
         if (requestCode != 7 || resultCode != RESULT_OK || data == null) return
@@ -1141,7 +1184,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             if (code !in 200..299) { DebugLog.log("vision HTTP $code ${text.take(200)}"); "error: vision model HTTP $code (${text.take(160)}). Not blocking: continue with check_timeline." }
             else {
                 val msg = JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
-                "vision review of $got frame(s): " + msg.optString("content").trim().take(1500)
+                "vision review of $got frame(s) (the vision model DID run): " + msg.optString("content").trim().take(1500) + "\nNOW: fix every concrete problem listed with tool calls (move/resize/recolor/delete or re-add clips; text must be its own text clip centred over a shape, never typed into the shape), then call inspect_frames once more on the same times. In your final reply tell the user what vision found and what you changed."
             }
         } catch (e: Throwable) { "error: vision call failed (${e.javaClass.simpleName}: ${e.message}). Not blocking: continue with check_timeline." }
     }
