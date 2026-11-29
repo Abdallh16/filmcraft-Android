@@ -31,7 +31,7 @@ object Fonts {
 
     /** Fonts the user attached (any .ttf/.otf in the project assets folder); the font name is the file name without extension. */
     private fun custom(): List<F> = try {
-        java.io.File(Session.app.filesDir, "project/assets").listFiles { f -> f.isFile && (f.name.lowercase().endsWith(".ttf") || f.name.lowercase().endsWith(".otf")) }
+        java.io.File(Session.project.dir, "assets").listFiles { f -> f.isFile && (f.name.lowercase().endsWith(".ttf") || f.name.lowercase().endsWith(".otf")) }
             ?.map { F(it.nameWithoutExtension, "custom:" + it.absolutePath, null, false, "attached by the user") } ?: emptyList()
     } catch (_: Throwable) { emptyList() }
     private fun all(): List<F> = list + custom()
