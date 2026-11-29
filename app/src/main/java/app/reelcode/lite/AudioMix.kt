@@ -32,12 +32,12 @@ object AudioMix {
         for (i in 0 until tracks.length()) {
             val tr = tracks.getJSONObject(i)
             val type = tr.optString("type")
-            if (tr.optBoolean("muted", false) || (type != "audio" && type != "video")) continue
+            if (tr.optBoolean("muted", false) || trackOff(root, tr) || (type != "audio" && type != "video")) continue
             val cs = tr.optJSONArray("clips") ?: continue
             for (j in 0 until cs.length()) {
                 val c = cs.getJSONObject(j)
                 val kind = clipKind(tr, c)
-                if (kind == "image" || kind == "text") continue
+                if (kind == "image" || kind == "text" || c.optBoolean("hidden", false)) continue
                 if (type == "video" && !c.optBoolean("hasAudio", false)) continue
                 val vol = c.optDouble("volume", 1.0).coerceIn(0.0, 2.0)
                 if (vol <= 0.0) continue
