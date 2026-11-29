@@ -87,10 +87,10 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
     }
 
     private val d = resources.displayMetrics.density
-    private val labelW = 72 * d
+    private val labelW = 80 * d
     private val rulerH = 28 * d
-    private val rowH = 68 * d
-    private val handleW = 14 * d
+    private val rowH = 64 * d
+    private val handleW = 24 * d
     var pps = 90f            // pixels per second
     var scrollSec = 0.0
     var playhead = 0.0
@@ -115,7 +115,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
 
     init { text.textSize = 12 * d }
 
-    private fun badge(kind: String) = when (kind) { "video" -> "VID"; "image" -> "IMG"; "text" -> "T"; else -> "AUD" }
+    private fun badge(kind: String) = when (kind) { "video" -> "\u25B6"; "image" -> "\u25A3"; "text" -> "T"; else -> "\u266A" }
 
     private fun colorFor(type: String): Int = when (type) {
         "video" -> 0xFF3B82F6.toInt(); "image" -> 0xFF10B981.toInt()
@@ -197,11 +197,16 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                     c.drawRoundRect(rect, 6 * d, 6 * d, paint)
                     paint.style = Paint.Style.FILL
                     paint.color = 0xFFFFFFFF.toInt()
-                    c.drawRect(rect.left, rect.top, rect.left + 5 * d, rect.bottom, paint)
-                    c.drawRect(rect.right - 5 * d, rect.top, rect.right, rect.bottom, paint)
+                    val gh = Math.min(26 * d, rect.height() - 10 * d)
+                    val gy = (rect.top + rect.bottom) / 2 - gh / 2
+                    c.drawRoundRect(RectF(rect.left, rect.top, rect.left + 12 * d, rect.bottom), 6 * d, 6 * d, paint)
+                    c.drawRoundRect(RectF(rect.right - 12 * d, rect.top, rect.right, rect.bottom), 6 * d, 6 * d, paint)
+                    paint.color = 0xFF374151.toInt()
+                    c.drawRoundRect(RectF(rect.left + 5 * d, gy, rect.left + 7 * d, gy + gh), d, d, paint)
+                    c.drawRoundRect(RectF(rect.right - 7 * d, gy, rect.right - 5 * d, gy + gh), d, d, paint)
                 }
                 c.save()
-                c.clipRect(rect.left + 8 * d, rect.top, rect.right - 8 * d, rect.bottom)
+                c.clipRect(rect.left + 12 * d, rect.top, rect.right - 12 * d, rect.bottom)
                 val label = when (kind) {
                     "text" -> cl.optString("text").replace('\n', ' ')
                     else -> cl.optString("src").substringAfterLast('/')
@@ -211,7 +216,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                 paint.color = 0xB3000000.toInt()
                 c.drawRect(rect.left, rect.bottom - lh, rect.right, rect.bottom, paint)
                 text.color = 0xFFFFFFFF.toInt(); text.textSize = 11 * d
-                c.drawText(badge(kind) + " " + label + extra, rect.left + 8 * d, rect.bottom - 4 * d, text)
+                c.drawText(badge(kind) + "  " + label.substringBeforeLast('.') + extra, rect.left + 14 * d, rect.bottom - 4 * d, text)
                 text.textSize = 12 * d
                 c.restore()
                 // keyframe diamonds
@@ -239,10 +244,14 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
             c.drawRect(0f, top, labelW, top + rowH, paint)
             paint.color = colorFor(tr.optString("type"))
             c.drawRect(0f, top, 4 * d, top + rowH, paint)
-            text.color = 0xFFE5E7EB.toInt()
-            c.drawText(tr.optString("name").take(9), 10 * d, top + rowH / 2 - 2 * d, text)
-            text.color = 0xFF9CA3AF.toInt()
-            c.drawText(if (tr.optBoolean("muted", false)) "muted" else badge(tr.optString("type")), 10 * d, top + rowH / 2 + 14 * d, text)
+            val cy = top + rowH / 2
+            paint.color = colorFor(tr.optString("type"))
+            c.drawCircle(24 * d, cy, 14 * d, paint)
+            text.color = 0xFFFFFFFF.toInt(); text.textSize = 13 * d; text.textAlign = Paint.Align.CENTER
+            c.drawText(badge(tr.optString("type")), 24 * d, cy + 5 * d, text)
+            text.textAlign = Paint.Align.LEFT; text.textSize = 12 * d
+            if (tr.optBoolean("muted", false)) { text.color = 0xFFF87171.toInt(); text.textSize = 10 * d; c.drawText("muted", 42 * d, cy + 4 * d, text); text.textSize = 12 * d }
+            else { text.color = 0xFF9CA3AF.toInt(); text.textSize = 10 * d; c.drawText(tr.optString("name").take(8), 42 * d, cy + 4 * d, text); text.textSize = 12 * d }
         }
         // ruler
         paint.color = 0xFF14161B.toInt()
@@ -341,7 +350,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                     Mode.SCRUB -> { playhead = Math.max(0.0, tOf(e.x)); cb.onSeek(playhead); invalidate() }
                     Mode.PAN -> { scrollSec = Math.max(0.0, origScroll - dx / pps); invalidate() }
                     Mode.MOVE -> { val c = dragClip; if (c != null && moved) {
-                        c.put("start", snap(Math.max(0.0, origStart + dx / pps)))
+                        c.put("start", snap(Math.max(0.0, origStart + dx / pps), origDur))
                         invalidate() } }
                     Mode.TRIM_L -> { val c = dragClip; if (c != null && moved) {
                         val end = origStart + origDur
@@ -378,7 +387,21 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
 
     private fun isMedia(c: JSONObject) = c.has("srcDur") && c.optString("kind") != "image"
     private fun clamp(v: Double, a: Double, b: Double) = Math.max(a, Math.min(b, v))
-    private fun snap(v: Double) = Math.round(v * 20.0) / 20.0
+    /** Snaps to the playhead, zero and other clips' edges when within ~10dp, otherwise to a 0.05 s grid. */
+    private fun snap(v: Double, len: Double = 0.0): Double {
+        val tol = (10 * d / pps).toDouble()
+        var best = v; var bd = tol
+        val pts = ArrayList<Double>(); pts.add(0.0); pts.add(playhead)
+        val tr = tl.tracks()
+        for (i in 0 until tr.length()) { val cs = tr.getJSONObject(i).getJSONArray("clips")
+            for (j in 0 until cs.length()) { val o = cs.getJSONObject(j); if (o.optString("id") == dragClip?.optString("id")) continue
+                pts.add(o.optDouble("start", 0.0)); pts.add(o.optDouble("start", 0.0) + o.optDouble("dur", 0.0)) } }
+        for (p in pts) {
+            if (Math.abs(p - v) < bd) { bd = Math.abs(p - v); best = p }
+            if (len > 0 && Math.abs(p - (v + len)) < bd) { bd = Math.abs(p - (v + len)); best = p - len }
+        }
+        return if (best != v) Math.max(0.0, best) else Math.round(v * 20.0) / 20.0
+    }
 
     private fun maybeChangeTrack(y: Float) {
         val c = dragClip ?: return
