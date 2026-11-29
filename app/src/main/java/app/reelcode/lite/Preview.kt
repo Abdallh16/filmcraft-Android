@@ -40,7 +40,7 @@ class PreviewView(ctx: Context, private val projectDir: File, private val onErro
                         if (s != null) c.rebuild(JSONObject(s))
                     }
                     c.draw(t, vw, vh)
-                    val e = c.error
+                    val e = c.error ?: c.warn
                     if (e != null && e != lastErr) { lastErr = e; post { onError(e) } }
                     if (e == null) lastErr = null
                 } catch (e: Throwable) {
@@ -49,6 +49,34 @@ class PreviewView(ctx: Context, private val projectDir: File, private val onErro
             }
         })
         renderMode = RENDERMODE_WHEN_DIRTY
+    }
+
+    /** Renders the composition at [time] with the same compositor and returns a downscaled bitmap (or null). Never throws. */
+    fun capture(time: Double, maxW: Int, cb: (android.graphics.Bitmap?) -> Unit) {
+        queueEvent {
+            var out: android.graphics.Bitmap? = null
+            try {
+                val c = comp
+                if (c != null && vw > 1 && vh > 1) {
+                    val s = snapshot
+                    if (dirty && s != null) { dirty = false; c.rebuild(JSONObject(s)) }
+                    c.draw(time, vw, vh); android.opengl.GLES20.glFinish()
+                    try { Thread.sleep(60) } catch (_: Throwable) {}
+                    c.draw(time, vw, vh); android.opengl.GLES20.glFinish()
+                    val buf = java.nio.ByteBuffer.allocateDirect(vw * vh * 4)
+                    android.opengl.GLES20.glReadPixels(0, 0, vw, vh, android.opengl.GLES20.GL_RGBA, android.opengl.GLES20.GL_UNSIGNED_BYTE, buf)
+                    val bmp = android.graphics.Bitmap.createBitmap(vw, vh, android.graphics.Bitmap.Config.ARGB_8888)
+                    buf.rewind(); bmp.copyPixelsFromBuffer(buf)
+                    val m = android.graphics.Matrix(); m.postScale(1f, -1f)
+                    val sc = Math.min(1f, maxW.toFloat() / vw)
+                    m.postScale(sc, sc)
+                    out = android.graphics.Bitmap.createBitmap(bmp, 0, 0, vw, vh, m, true)
+                    bmp.recycle()
+                }
+            } catch (_: Throwable) { out = null }
+            cb(out)
+            requestRender()
+        }
     }
 
     fun setProject(json: String) { snapshot = json; dirty = true; requestRender() }
