@@ -134,6 +134,16 @@ object Http {
     }
 
     fun download(url: String, dest: File, maxBytes: Long = 60_000_000L): String {
+        var last = "error: download failed"
+        for (attempt in 1..2) {
+            last = try { download1(url, dest, maxBytes) } catch (e: Throwable) { dest.delete(); "error: ${e.javaClass.simpleName}: ${e.message}" }
+            if (last.startsWith("ok")) return last
+            if (last.contains("http 4") || last.contains("larger than limit")) break
+        }
+        return last
+    }
+
+    private fun download1(url: String, dest: File, maxBytes: Long): String {
         if (!(url.startsWith("http://") || url.startsWith("https://"))) return "error: only http/https urls"
         dest.parentFile?.mkdirs()
         val c = URL(url).openConnection() as HttpURLConnection
@@ -143,20 +153,32 @@ object Http {
         c.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9) ReelCode")
         val code = c.responseCode
         if (code !in 200..299) { c.disconnect(); return "error: http $code" }
+        val ctype = (c.contentType ?: "").lowercase()
+        val declared = c.contentLengthLong
         var total = 0L
+        val tmp = File(dest.parentFile, dest.name + ".part")
         c.inputStream.use { ins ->
-            dest.outputStream().use { out ->
+            tmp.outputStream().use { out ->
                 val buf = ByteArray(32768)
                 while (true) {
                     val n = ins.read(buf)
                     if (n < 0) break
                     total += n
-                    if (total > maxBytes) { out.close(); dest.delete(); c.disconnect(); return "error: file larger than limit" }
+                    if (total > maxBytes) { out.close(); tmp.delete(); c.disconnect(); return "error: file larger than limit" }
                     out.write(buf, 0, n)
                 }
             }
         }
         c.disconnect()
+        if (declared > 0 && total < declared) { tmp.delete(); return "error: download truncated ($total of $declared bytes)" }
+        if (total < 200) { tmp.delete(); return "error: downloaded file is only $total bytes (not real media). Choose another source." }
+        if (ctype.startsWith("text/") || ctype.contains("html") || ctype.contains("json")) { tmp.delete(); return "error: the URL returned a web page ($ctype), not a media file. Choose another source." }
+        val head = ByteArray(16); tmp.inputStream().use { it.read(head) }
+        if (head[0].toInt() == '<'.code && !String(head, Charsets.ISO_8859_1).startsWith("<svg") && !String(head, Charsets.ISO_8859_1).startsWith("<?xml")) { tmp.delete(); return "error: the downloaded file is HTML/XML, not media. Choose another source." }
+        val isImg = ctype.startsWith("image/") && !ctype.contains("svg") || sniffKind(tmp, dest.name) == "image"
+        if (isImg) { val pr = Media.imageProblem(tmp); if (pr != null) { tmp.delete(); return "error: image invalid ($pr). Choose another image." } }
+        dest.delete()
+        if (!tmp.renameTo(dest)) { tmp.copyTo(dest, true); tmp.delete() }
         return "ok: saved $total bytes"
     }
 
@@ -175,7 +197,13 @@ object Http {
 }
 
 class Agent(private val prefs: Prefs, private val project: Project, var host: Host) {
+    val gen = Gen(project, { host }.let { object : Host { override fun exec(name: String, args: JSONObject) = host.exec(name, args); override fun say(text: String) = host.say(text); override fun progress(text: String) = host.progress(text) } }, { n, a -> runTool(n, a) }, { canvas() }, { s, n, a, w, h -> placeSvg(s, n, a, w, h) })
     @Volatile var turnGen = 0
+    val sub: Sub by lazy { Sub(File(project.dir.parentFile, "subagents.json"), { tools() }, { m, t -> subCall(m, t) }, { n, x -> runTool(n, x) }, { host.progress(it) }, { false }) }
+    private fun subCall(msgs: JSONArray, tl: JSONArray): JSONObject {
+        val b = JSONObject().put("model", prefs.model).put("messages", msgs).put("tools", tl).put("tool_choice", "auto").put("temperature", 0.4).put("max_tokens", 4096).put("stream", true)
+        return throttled(b.toString())
+    }
     private val history = ArrayList<JSONObject>()
     private val historyFile = File(project.dir.parentFile, "chat.json")
     private val planFile = File(project.dir.parentFile, "plan.json")
@@ -360,6 +388,31 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
             JSONObject().put("id", s("clip id")).put("fields", JSONObject().put("type", "object").put("description", "fields to change")), listOf("id", "fields")))
         a.put(fn("delete_clip", "Delete a clip by id.", JSONObject().put("id", s("clip id")), listOf("id")))
         a.put(fn("split_clip", "Split a clip at an absolute timeline time. Returns the new second clip id.", JSONObject().put("id", s("clip id")).put("at", n("seconds")), listOf("id", "at")))
+        a.put(fn("inspect_frames", "SEE the video: renders up to 4 frames at the given times (seconds) and returns a vision model's short critique (overlaps, unreadable text, off-canvas, empty/black areas, ugly or repetitive background, Arabic RTL problems). Use it after finishing each scene and before the final answer, then fix what it reports. Cheap: pick the 1-3 most informative times. If it errors, continue with check_timeline.", JSONObject().put("times", JSONObject().put("type", "array").put("items", JSONObject().put("type", "number")).put("description", "times in seconds, max 4")).put("focus", s("optional: what to look at")), listOf("times")))
+        a.put(fn("add_captions", "Styled captions/subtitles. style: ${Gen.STYLES}. segments: [{text,start,dur,words?:[{t}]}] (or text+start+dur). Options: mode line|karaoke|word|accumulate, maxWords, color, hlColor (current word), emphColor (*word* markup), size, y, font, bg, stroke, strokeColor, upper, anim, colors[] (per-word colour cycle). Arabic is auto centred with Cairo. Returns a set id; restyle later.",
+            JSONObject().put("style", s("preset name")).put("segments", arr("caption segments")).put("text", s("alternative: lines separated by newline")).put("start", n("with text")).put("dur", n("with text"))
+                .put("mode", s("line|karaoke|word|accumulate")).put("maxWords", n("words per group")).put("color", s("#hex")).put("hlColor", s("#hex")).put("emphColor", s("#hex")).put("size", n("px")).put("y", n("0-1")).put("font", s("font")).put("bg", s("#aarrggbb")), listOf()))
+        a.put(fn("restyle_captions", "Re-style an existing caption set (id from add_captions) with a new style or options; old clips are replaced.", JSONObject().put("id", s("caption set id")).put("style", s("preset")).put("mode", s("mode")).put("color", s("#hex")).put("hlColor", s("#hex")).put("size", n("px")), listOf("id")))
+        a.put(fn("add_counter", "Animated number counting from..to (text clip). Options from,to,over,decimals,prefix,suffix,commas,arabicDigits,label,start,dur,size,color,y,font,glow.", JSONObject().put("from", n("start value")).put("to", n("end value")).put("over", n("seconds")).put("prefix", s("e.g. $")).put("suffix", s("e.g. %")).put("label", s("caption under it")).put("start", n("s")).put("dur", n("s")).put("size", n("px")).put("color", s("#hex")).put("y", n("0-1")).put("decimals", n("digits")).put("arabicDigits", s("true/false")), listOf("to")))
+        a.put(fn("add_chart", "Animated chart. type bar|hbar|line|pie|donut. labels[], values[], optional colors[], title, start, dur, x,y,w,h, textColor.", JSONObject().put("type", s("bar|hbar|line|pie|donut")).put("labels", arr("labels")).put("values", arr("numbers")).put("title", s("title")).put("start", n("s")).put("dur", n("s")), listOf("labels", "values")))
+        a.put(fn("add_progress", "Animated progress bar with percent counter. percent, label, color, trackColor, start, dur, y.", JSONObject().put("percent", n("0-100")).put("label", s("label")).put("color", s("#hex")).put("start", n("s")).put("dur", n("s")).put("y", n("0-1")), listOf("percent")))
+        a.put(fn("add_steps", "Timeline/infographic of steps appearing one by one. items[] strings, direction vertical|horizontal, color, start, dur.", JSONObject().put("items", arr("step titles")).put("direction", s("vertical|horizontal")).put("color", s("#hex")).put("start", n("s")).put("dur", n("s")), listOf("items")))
+        a.put(fn("add_code_typing", "Code-style typing text in monospace on a dark box. code, dur, typing, size, color, bg, y, start.", JSONObject().put("code", s("code text")).put("dur", n("s")).put("start", n("s")).put("size", n("px")).put("color", s("#hex")).put("bg", s("#aarrggbb")), listOf("code")))
+        a.put(fn("add_map", "Static OpenStreetMap map image (attribution added) with pin. lat, lon, zoom 2-17, start, dur, w, y, pin.", JSONObject().put("lat", n("latitude")).put("lon", n("longitude")).put("zoom", n("2-17")).put("start", n("s")).put("dur", n("s")), listOf("lat", "lon")))
+        a.put(fn("reverse_clip", "Play a video clip backwards (silent visual copy, original hidden; clip up to 15 s).", JSONObject().put("id", s("video clip id")).put("fps", n("6-24, default 12")), listOf("id")))
+        a.put(fn("add_lottie", "Add a Lottie animation (cached frames). name: ${Gen.LOTTIE}, url, or file (project path of an attached Lottie .json). start, dur, w, x, y, loop, size.", JSONObject().put("name", s("built-in name")).put("url", s("Lottie json url")).put("start", n("s")).put("dur", n("s")).put("w", n("0-1")).put("x", n("0-1")).put("y", n("0-1")), listOf()))
+        a.put(fn("freeze_frame", "Freeze a video frame as an image for dur seconds at time 'at' (default clip start); ripple true pushes later clips of that track.", JSONObject().put("id", s("video clip id")).put("at", n("timeline seconds")).put("dur", n("seconds")), listOf("id")))
+        a.put(fn("copy_keyframes", "Copy keyframes from clip to clip (props optional list), offset seconds.", JSONObject().put("from", s("clip id")).put("to", s("clip id")).put("offset", n("s")), listOf("from", "to")))
+        a.put(fn("clip_info", "Full JSON of one clip.", JSONObject().put("id", s("clip id")), listOf("id")))
+        a.put(fn("delegate", "MULTI-AGENT: hand focused jobs to sub-agents that run (2 at a time, rate-limit safe) and return summaries. tasks: [{id?, role, task}] role planner|scene_builder|qa_reviewer|asset_finder|graphics|audio. Give each task a self-contained brief (scene times, style, what to build). Typical: planner first, then scene_builder per scene plus asset_finder/graphics/audio in parallel, then qa_reviewer. Do not give two builders the same time range. parallel false = one at a time.",
+            JSONObject().put("tasks", arr("[{id, role, task}]")).put("parallel", s("true/false")), listOf("tasks")))
+        a.put(fn("read_file", "Read a file the user attached (txt, md, json, csv, srt, svg, html, code, zip listing, best-effort PDF). path from list_files, e.g. assets/notes.txt.", JSONObject().put("path", s("project path")).put("maxChars", n("default 12000")), listOf("path")))
+        a.put(fn("unzip_file", "Extract a zip the user attached into assets/unz_<name>/.", JSONObject().put("path", s("project path of the zip")), listOf("path")))
+        a.put(fn("plan_style", "Pick a distinct visual identity for THIS video before building: palette, background style, font, motion feel, layout. Call it once at the start (seed random each time) and follow it. Optional mood word (tech, warm, light, elegant, playful, news, sport, kids...). Never reuse the previous video's look.", JSONObject().put("seed", n("optional random seed")).put("arabic", JSONObject().put("type", "boolean")).put("mood", s("optional mood keyword")), emptyList()))
+        a.put(fn("add_background_art", "Generated art background (full canvas, lowest layer) for a time range. style: ${Art.styles.joinToString("|")}|random. palette: ${Art.palettes.joinToString("|") { it.name }} or give color/color2 (background gradient) and accent/accent2. Different seed = different layout. Use a DIFFERENT style or seed per scene so scenes do not look alike.", JSONObject().put("style", s("style or random")).put("palette", s("palette name")).put("color", s("#rrggbb")).put("color2", s("#rrggbb")).put("accent", s("#rrggbb")).put("accent2", s("#rrggbb")).put("seed", n("integer")).put("start", n("seconds")).put("dur", n("seconds")).put("trans", s("transition in")), emptyList()))
+        a.put(fn("plan_scenes", "Scene pipeline step 1: declare the scenes BEFORE building (replaces the plan). Each scene: name, dur seconds, goal. Start times are computed back-to-back. Then build scene 1 only, run check_timeline and inspect_frames on it, set_scene verified, then the next. Finish with merge_scenes.", JSONObject().put("scenes", JSONObject().put("type", "array").put("items", JSONObject().put("type", "object").put("properties", JSONObject().put("name", s("scene name")).put("dur", n("seconds")).put("goal", s("what this scene shows"))))), listOf("scenes")))
+        a.put(fn("set_scene", "Scene pipeline: set a scene's status to building, built or verified (id from plan_scenes, e.g. s1). Only mark verified after check_timeline AND inspect_frames were clean for that scene's time range.", JSONObject().put("id", s("scene id")).put("status", s("building|built|verified")).put("note", s("optional")), listOf("id", "status")))
+        a.put(fn("merge_scenes", "Scene pipeline final step: requires every scene verified; marks them merged, checks scenes are contiguous and the timeline duration matches, and runs check_timeline.", JSONObject(), emptyList()))
         a.put(fn("set_font", "Set the project font for all text (Arabic: Tajawal, Almarai, Amiri, IBM Plex Sans Arabic, Cairo, El Messiri; Latin: Bebas Neue, Anton, Oswald, Montserrat, Poppins, Playfair Display, Pacifico, Lobster, Caveat, Dancing Script). New texts use it automatically; individual clips can override with the font field. Use an Arabic-capable font for Arabic text.", JSONObject().put("name", s("font name")).put("apply_existing", JSONObject().put("type", "boolean").put("description", "default true")), listOf("name")))
         a.put(fn("ripple_delete", "Delete a clip and close the gap: later clips on the same track move left.", JSONObject().put("id", s("clip id")), listOf("id")))
         a.put(fn("duplicate_clip", "Copy a clip with all settings; start defaults to right after the original.", JSONObject().put("id", s("clip id")).put("start", n("optional start seconds")), listOf("id")))
@@ -385,9 +438,6 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
         a.put(fn("add_lower_third", "Name/title strap: a coloured bar with a title and subtitle that slides in. Creates one shape clip and two text clips.",
             JSONObject().put("title", s("main line")).put("subtitle", s("second line, optional")).put("start", n("seconds")).put("dur", n("seconds, default 4"))
                 .put("color", s("bar colour, default #0F172A")).put("accent", s("accent strip colour, default #22D3EE")).put("textColor", s("default #FFFFFF")).put("y", n("center y fraction, default 0.82")), listOf("title")))
-        a.put(fn("add_captions", "Timed subtitles/captions: one text clip per caption, styled for readability (bold, outline). Pass items [{start,end,text}] or srt text. Up to 80 per call.",
-            JSONObject().put("items", arr("[{start, end, text}] in seconds")).put("srt", s("alternative: SRT subtitle text")).put("y", n("default 0.76")).put("size", n("px, default 6.5% of the short side"))
-                .put("color", s("default #FFFFFF")).put("strokeColor", s("default #000000")).put("bg", s("optional box #aarrggbb")).put("anim", s("default fade")), emptyList()))
         a.put(fn("add_text_sequence", "Lines of text that appear one after another (bullets, kinetic text, steps). Each line becomes a text clip entering `step` seconds after the previous one; all stay until the end.",
             JSONObject().put("lines", sarr("the lines")).put("start", n("seconds")).put("step", n("seconds between lines, default 0.6")).put("hold", n("seconds the last line stays, default 2"))
                 .put("y", n("y of the first line, default 0.35")).put("yStep", n("y distance between lines, default 0.1")).put("size", n("px")).put("color", s("#rrggbb"))
@@ -416,6 +466,7 @@ QUALITY BAR
 - Be inventive: diagrams from shapes and arrows, numbered steps, big numbers, icons from search_media (icon), paper cut-out look = layered rounded shapes with a soft shadow.
 
 RULES
+- Workflow for any video longer than ~10s: plan_style, plan_scenes, then for each scene: set_scene building, build it, check_timeline, inspect_frames (1-2 times inside that scene), fix, set_scene verified; finally merge_scenes. Vary backgrounds per scene (add_background_art with different style/seed, or search_media images/video) and never use the same plain gradient everywhere.
 - Fonts: for Arabic text call set_font once (Tajawal, Cairo, Almarai, Amiri...) before adding text. Use svg_template for lower thirds, callouts, arrows, badges, frames, gradients and vignettes instead of writing SVG by hand. Locked clips (locked=true) and hidden ones are the user's decisions: never change or delete locked clips.
 - Do not stack accidental duplicates: to change an element use update_clip (never add a second copy). Intentional layering is fine (glow, shadow, echo, repeated stickers, loops, same asset at another time/position/size): vary position, size, opacity or timing, or pass dup_ok=true on add_clip. An identical clip at the same place and time is refused as accidental.
 - Never rebuild or clear the timeline. Add with add_clip/add_* tools, change with update_clip, delete only what was asked. The CURRENT TIMELINE below is live (the user may have edited it by hand). After an interrupted turn, continue only what is missing.
@@ -424,7 +475,7 @@ RULES
 - Free media: search_media. Respect licences: when a result says attribution required, mention the credit in your final reply (credits are saved in assets/credits.txt). Do not export unless asked (render_video).
 
 EFFECTS REFERENCE (fields for add_clip/update_clip)
-anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, reveal-up, bounce, shake, pulse, float, spin-in. trans (entrance transition): fade, slide-left/right/up/down, zoom-in, zoom-out, wipe-right/left/down/up, circle; transDur. filter: bw, warm, cool, vivid, fade, cinema, sepia; bright -1..1, contrast 0..2, sat 0..2. rot, opacity, layer. Video: speed 0.25-4, in, volume 0-2. Image motion: kbz0, kbz1, kbx0, kbx1, kby0, kby1. Text: size, color, bg, stroke, strokeColor, align, weight, w. Audio: role music|voice|sfx, volume, fadeIn, fadeOut, duck (music level under speech). Keyframes: set_keyframes(prop x|y|scale|rot|opacity). Export mixes all audio clips and video soundtracks."""
+anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, reveal-up, bounce, shake, pulse, float, spin-in. trans (entrance transition): fade, slide-left/right/up/down, zoom-in, zoom-out, wipe-right/left/down/up, circle; transDur. filter: bw, warm, cool, vivid, fade, cinema, sepia; bright -1..1, contrast 0..2, sat 0..2. rot, opacity, layer. Video: speed 0.25-4, in, volume 0-2. Image motion: kbz0, kbz1, kbx0, kbx1, kby0, kby1. Text: size, color, bg, stroke, strokeColor, align, weight, w. Audio: role music|voice|sfx, volume, fadeIn, fadeOut, duck (music level under speech). Keyframes: set_keyframes(prop x|y|scale|rot|opacity|volume|blur|bright|contrast|sat|cropL|cropR|cropT|cropB|speed). Export mixes all audio clips and video soundtracks."""
 
     private fun compact(json: String): String {
         return try {
@@ -763,6 +814,36 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     host.say("\uD83E\uDDE9 $nm")
                     placeSvg(templateSvg(nm, pw, ph, col(args.optString("color"), "#2563EB").first, col(args.optString("color2"), "#FFFFFF").first, args.optDouble("strokeW", 6.0)), nm, a2, wf, hf)
                 }
+                "read_file" -> gen.readFile(args)
+                "unzip_file" -> gen.unzip(args)
+                "delegate" -> { host.say("\uD83E\uDD16 sub-agents"); sub.delegate(args) }
+                "add_captions" -> { host.say("\uD83D\uDCAC captions"); gen.addCaptions(args) }
+                "restyle_captions" -> gen.restyle(args)
+                "add_counter" -> { host.say("\uD83D\uDD22 counter"); gen.counter(args) }
+                "add_chart" -> { host.say("\uD83D\uDCCA chart"); gen.chart(args) }
+                "add_progress" -> gen.progress(args)
+                "add_steps" -> gen.steps(args)
+                "add_code_typing" -> gen.code(args)
+                "add_map" -> { host.say("\uD83D\uDDFA map"); gen.map(args) }
+                "reverse_clip" -> { host.say("\u23EA reversing"); gen.reverse(args) }
+                "add_lottie" -> { host.say("\u2728 lottie"); gen.lottie(args) }
+                "plan_style" -> {
+                    val seed = if (args.has("seed")) args.optLong("seed") else System.nanoTime()
+                    val r = Art.planStyle(seed, args.optBoolean("arabic", true), args.optString("mood"))
+                    host.say("\uD83C\uDFA8 style planned"); r
+                }
+                "add_background_art" -> {
+                    val (cw, ch) = canvas()
+                    val pal = Art.pal(args.optString("palette")) ?: Art.palettes[(System.nanoTime() % Art.palettes.size).toInt().let { if (it < 0) -it else it }]
+                    val c1 = col(args.optString("color"), pal.bg1).first; val c2 = col(args.optString("color2"), pal.bg2).first
+                    val a1 = col(args.optString("accent"), pal.accent).first; val a2 = col(args.optString("accent2"), pal.accent2).first
+                    val seed = if (args.has("seed")) args.optLong("seed") else System.nanoTime()
+                    val pw = Math.min(cw, 1080); val ph = (pw.toDouble() * ch / cw).toInt()
+                    val a2o = JSONObject().put("w", 1.0).put("h", 1.0).put("layer", -9).put("anim", "none")
+                    pass(args, a2o, "start", "dur", "trans", "transDur")
+                    host.say("\uD83C\uDFA8 " + args.optString("style", "random") + " background")
+                    placeSvg(Art.bg(args.optString("style", "random"), pw, ph, c1, c2, a1, a2, seed), "bgart", a2o, 1.0, 1.0)
+                }
                 "add_background" -> {
                     val (cw, ch) = canvas()
                     val (c1, _) = col(args.optString("color"), "#0F172A")
@@ -869,7 +950,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     }
                     host.exec(name, args)
                 }
-                "get_timeline", "set_canvas", "add_track", "update_clip", "delete_clip", "check_timeline", "render_video", "set_keyframes", "split_clip", "duplicate_clip", "set_font", "ripple_delete" -> {
+                "get_timeline", "set_canvas", "add_track", "update_clip", "delete_clip", "check_timeline", "render_video", "set_keyframes", "split_clip", "duplicate_clip", "set_font", "ripple_delete", "inspect_frames", "plan_scenes", "set_scene", "merge_scenes", "copy_keyframes", "clip_info", "freeze_frame", "delete_by_cap" -> {
                     if (name == "render_video") host.say("\uD83C\uDFAC render...")
                     host.exec(name, args)
                 }
