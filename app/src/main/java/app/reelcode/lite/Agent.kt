@@ -35,67 +35,98 @@ object Http {
         return Pair(code, text)
     }
 
-    /** Streaming chat completion (SSE). Falls back to plain JSON if the server ignores stream. Returns the assembled message. */
-    fun streamChat(url: String, key: String, body: String, progress: (String) -> Unit): JSONObject {
+    /** Streaming chat completion (SSE). Falls back to plain JSON if the server ignores stream. Returns the assembled message.
+     *  Hard wall-clock limit (totalMs) enforced by a watchdog that closes the connection, so a stalled or never-ending stream cannot hang the turn. */
+    fun streamChat(url: String, key: String, body: String, totalMs: Long, progress: (String) -> Unit): JSONObject {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 30000
-        c.readTimeout = 120000
+        c.readTimeout = 90000
         if (key.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer $key")
         c.setRequestProperty("Accept", "text/event-stream")
         c.setRequestProperty("Content-Type", "application/json")
         c.requestMethod = "POST"
         c.doOutput = true
-        c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-        val code = c.responseCode
-        if (code !in 200..299) {
-            val t = c.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
-            c.disconnect()
-            throw HttpStatusException(code, c.getHeaderField("Retry-After")?.trim()?.toDoubleOrNull(), t.take(400))
+        val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+        val dog = Thread {
+            try { Thread.sleep(totalMs); timedOut.set(true); c.disconnect() } catch (_: InterruptedException) {}
         }
-        val content = StringBuilder()
-        val calls = java.util.TreeMap<Int, JSONObject>()
-        var plain: JSONObject? = null
-        val sb = StringBuilder()
-        var n = 0
-        c.inputStream.bufferedReader(Charsets.UTF_8).use { r ->
-            while (true) {
-                val line = r.readLine() ?: break
-                if (line.startsWith("data:")) {
-                    val d = line.substring(5).trim()
-                    if (d == "[DONE]") break
-                    if (d.isEmpty()) continue
-                    val ch = try { JSONObject(d).optJSONArray("choices")?.optJSONObject(0) } catch (_: Throwable) { null } ?: continue
-                    val delta = ch.optJSONObject("delta") ?: ch.optJSONObject("message") ?: continue
-                    if (!delta.isNull("content")) content.append(delta.optString("content", ""))
-                    val tcs = delta.optJSONArray("tool_calls")
-                    if (tcs != null) for (i in 0 until tcs.length()) {
-                        val tc = tcs.getJSONObject(i)
-                        val idx = tc.optInt("index", i)
-                        val cur = calls.getOrPut(idx) { JSONObject().put("type", "function").put("id", "").put("function", JSONObject().put("name", "").put("arguments", "")) }
-                        if (tc.has("id") && !tc.isNull("id")) cur.put("id", tc.optString("id"))
-                        val f = tc.optJSONObject("function")
-                        if (f != null) {
-                            val cf = cur.getJSONObject("function")
-                            if (f.has("name") && !f.isNull("name")) cf.put("name", cf.optString("name") + f.optString("name"))
-                            if (f.has("arguments") && !f.isNull("arguments")) cf.put("arguments", cf.optString("arguments") + f.optString("arguments"))
+        dog.isDaemon = true
+        dog.start()
+        try {
+            DebugLog.log("POST $url bytes=${body.length}")
+            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = c.responseCode
+            DebugLog.log("HTTP $code")
+            if (code !in 200..299) {
+                val t = c.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                DebugLog.log("error body: " + t.take(300))
+                throw HttpStatusException(code, c.getHeaderField("Retry-After")?.trim()?.toDoubleOrNull(), t.take(400))
+            }
+            val content = StringBuilder()
+            val reasoning = StringBuilder()
+            val calls = java.util.TreeMap<Int, JSONObject>()
+            val sb = StringBuilder()
+            var finish = ""
+            var n = 0
+            c.inputStream.bufferedReader(Charsets.UTF_8).use { r ->
+                while (true) {
+                    val line = r.readLine() ?: break
+                    if (line.startsWith("data:")) {
+                        val d = line.substring(5).trim()
+                        if (d == "[DONE]") break
+                        if (d.isEmpty()) continue
+                        val j = try { JSONObject(d) } catch (_: Throwable) { continue }
+                        if (j.has("error") && !j.isNull("error")) throw java.io.IOException("provider error: " + j.opt("error").toString().take(300))
+                        val ch = j.optJSONArray("choices")?.optJSONObject(0) ?: continue
+                        val delta = ch.optJSONObject("delta") ?: ch.optJSONObject("message")
+                        if (delta != null) {
+                            if (!delta.isNull("content")) content.append(delta.optString("content", ""))
+                            if (!delta.isNull("reasoning_content")) reasoning.append(delta.optString("reasoning_content", ""))
+                            else if (!delta.isNull("reasoning")) reasoning.append(delta.optString("reasoning", ""))
+                            val tcs = delta.optJSONArray("tool_calls")
+                            if (tcs != null) for (i in 0 until tcs.length()) {
+                                val tc = tcs.getJSONObject(i)
+                                val idx = tc.optInt("index", i)
+                                val cur = calls.getOrPut(idx) { JSONObject().put("type", "function").put("id", "").put("function", JSONObject().put("name", "").put("arguments", "")) }
+                                if (tc.has("id") && !tc.isNull("id")) cur.put("id", tc.optString("id"))
+                                val f = tc.optJSONObject("function")
+                                if (f != null) {
+                                    val cf = cur.getJSONObject("function")
+                                    if (f.has("name") && !f.isNull("name")) cf.put("name", cf.optString("name") + f.optString("name"))
+                                    if (f.has("arguments") && !f.isNull("arguments")) cf.put("arguments", cf.optString("arguments") + f.optString("arguments"))
+                                }
+                            }
                         }
+                        n++
+                        if (n % 6 == 0) progress("✍️ model writing… ${content.length + reasoning.length} chars")
+                        val fr = ch.opt("finish_reason")
+                        if (fr != null && fr != JSONObject.NULL && fr.toString().isNotEmpty() && fr.toString() != "null") { finish = fr.toString(); break }
+                    } else if (line.isNotBlank() && !line.startsWith(":") && !line.startsWith("event:") && !line.startsWith("id:") && !line.startsWith("retry:")) {
+                        sb.append(line)
                     }
-                    n++
-                    if (n % 8 == 0) progress("… ${content.length + 1} chars")
-                } else if (line.isNotBlank()) {
-                    sb.append(line)
                 }
             }
+            DebugLog.log("stream done chunks=$n content=${content.length} reasoning=${reasoning.length} tools=${calls.size} finish=$finish")
+            if (content.isEmpty() && calls.isEmpty() && sb.isNotEmpty()) {
+                val plain = try { JSONObject(sb.toString()) } catch (_: Throwable) { null }
+                if (plain != null) {
+                    if (plain.has("error")) throw java.io.IOException("provider error: " + plain.opt("error").toString().take(300))
+                    val m = plain.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                    if (m != null) { m.put("_finish", plain.optJSONArray("choices").getJSONObject(0).optString("finish_reason")); return m }
+                }
+                throw java.io.IOException("Unexpected response: ${sb.toString().take(300)}")
+            }
+            val m = JSONObject().put("role", "assistant").put("content", content.toString()).put("_finish", finish)
+            if (reasoning.isNotEmpty()) m.put("_reasoning", reasoning.toString())
+            if (calls.isNotEmpty()) { val arr = JSONArray(); for (v in calls.values) { if (v.optString("id").isEmpty()) v.put("id", "call_" + System.nanoTime() + "_" + arr.length()); arr.put(v) }; m.put("tool_calls", arr) }
+            return m
+        } catch (e: java.io.IOException) {
+            if (timedOut.get()) throw java.io.IOException("model call took longer than ${totalMs / 1000}s and was stopped")
+            throw e
+        } finally {
+            dog.interrupt()
+            try { c.disconnect() } catch (_: Throwable) {}
         }
-        c.disconnect()
-        if (content.isEmpty() && calls.isEmpty() && sb.isNotEmpty()) {
-            try { plain = JSONObject(sb.toString()).getJSONArray("choices").getJSONObject(0).getJSONObject("message") } catch (_: Throwable) {}
-            if (plain != null) return plain
-            throw RuntimeException("Unexpected response: ${sb.toString().take(300)}")
-        }
-        val m = JSONObject().put("role", "assistant").put("content", content.toString())
-        if (calls.isNotEmpty()) { val arr = JSONArray(); for (v in calls.values) { if (v.optString("id").isEmpty()) v.put("id", "call_" + arr.length()); arr.put(v) }; m.put("tool_calls", arr) }
-        return m
     }
 
     fun download(url: String, dest: File, maxBytes: Long = 60_000_000L): String {
@@ -136,7 +167,8 @@ object Http {
     }
 }
 
-class Agent(private val prefs: Prefs, private val project: Project, private val host: Host) {
+class Agent(private val prefs: Prefs, private val project: Project, var host: Host) {
+    @Volatile var turnGen = 0
     private val history = ArrayList<JSONObject>()
     private val historyFile = File(project.dir.parentFile, "chat.json")
 
@@ -159,7 +191,7 @@ class Agent(private val prefs: Prefs, private val project: Project, private val 
         return out
     }
 
-    fun clear() { history.clear(); save() }
+    fun clear() { history.clear(); done.clear(); lastCall = 0L; turnGen++; save() }
 
     private fun save() {
         try { historyFile.writeText(JSONArray(history).toString()) } catch (_: Throwable) {}
@@ -232,32 +264,54 @@ class Agent(private val prefs: Prefs, private val project: Project, private val 
         a.put(fn("check_timeline", "Validate the timeline (files exist, sizes) and refresh the preview. Call after changes.", JSONObject(), emptyList()))
         a.put(fn("render_video", "Export the timeline to an MP4 saved in the gallery (Movies/ReelCode). Only when the user asks to export.",
             JSONObject().put("name", s("file name without extension")), listOf("name")))
-        return a
+        a.put(fn("use_tools", "Load extra tool groups before you need them. Groups: graphics (add_svg), motion (set_keyframes), edit (split_clip, duplicate_clip, add_track, check_timeline), media (download_media), effects (docs for transitions, filters, speed, ken-burns, text outline, rotation). Returns the tool docs; the tools are then available.",
+            JSONObject().put("groups", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put("description", "group names")), listOf("groups")))
+        val out = JSONArray()
+        val core = setOf("get_timeline", "list_files", "media_info", "add_clip", "update_clip", "delete_clip", "set_canvas", "render_video", "use_tools")
+        for (i in 0 until a.length()) {
+            val nm = a.getJSONObject(i).getJSONObject("function").getString("name")
+            if (nm in core || groups.any { nm in (GROUP_TOOLS[it] ?: emptyList()) }) out.put(a.getJSONObject(i))
+        }
+        return out
     }
 
-    private val system = """You are ReelCode, a video-editing agent inside an Android app on a weak phone. You edit a real timeline with tracks, exactly like the editor UI the user sees under the preview. The user can also edit the same timeline by hand.
+    private val groups = LinkedHashSet<String>()
+    private val GROUP_TOOLS = mapOf(
+        "graphics" to listOf("add_svg"), "motion" to listOf("set_keyframes"),
+        "edit" to listOf("split_clip", "duplicate_clip", "add_track", "check_timeline"), "media" to listOf("download_media"), "effects" to emptyList<String>())
+    private val GROUP_DOC = mapOf(
+        "graphics" to "add_svg(svg, name, w, h, x, y, start, dur, anim): you write complete SVG with a viewBox (shapes, icons, lower-thirds, title cards, stickers, gradients). It becomes a transparent image clip.",
+        "motion" to "set_keyframes(clip, prop, keys): prop x|y|scale|rot|opacity; keys [{t (s from clip start), v, e linear|in|out|inout|hold}]. Empty keys clears. Slide in: prop x, keys [{t:0,v:-0.2},{t:0.6,v:0.5,e:out}].",
+        "edit" to "split_clip(id, at absolute s), duplicate_clip(id, start), add_track(type), check_timeline().",
+        "media" to "download_media(url, path): direct file URL into assets/ (max 60 MB).",
+        "effects" to "Extra clip fields for add_clip/update_clip(fields): trans (in-transition: fade|slide-left|slide-right|slide-up|slide-down|zoom-in|zoom-out|wipe-right|wipe-left|wipe-down|wipe-up|circle) + transDur; filter (bw|warm|cool|vivid|fade|cinema|sepia); bright -1..1, contrast 0..2, sat 0..2; rot degrees; opacity 0..1; anim none|fade|zoom|slide-up|slide-left|pop; VIDEO speed 0.25-4; IMAGE motion kbz0,kbz1 (zoom), kbx0,kbx1,kby0,kby1 (pan, fraction); TEXT stroke (px), strokeColor, align left|center|right.")
 
-MODEL
-- Canvas: set with set_canvas (9:16 = 720x1280, 16:9 = 1280x720, 1:1 = 720x720, 4:5 = 720x900). Preview and export use exactly this size. Check get_timeline for the current canvas before placing things.
-- Tracks: video, image, text, audio. Clips live on a track of their own kind; the kind is detected from the file. Video is drawn lowest, images above it, text on top.
-- IMAGE clips: free duration (extend as long as you want). Fit cover (fill/crop) or contain (letterbox). Ken-burns: kbz0/kbz1 zoom, kbx0/kbx1/kby0/kby1 pan. Default for a new image is a slow 1.0 to 1.12 push-in.
-- VIDEO clips: their length is limited by the source file (srcDur). Use "in" to trim the start, "dur" for how long, speed 0.25-4, volume 0-1. A video plays with its own sound.
-- TEXT clips: text, size (canvas px), color, bg, stroke/strokeColor outline, align, weight, w wrap fraction, x,y center. Arabic and any language work. Title around y 0.5, lower third around y 0.8.
-- All clips: x,y (center fractions), scale, rot (degrees), opacity, anim (none|fade|zoom|slide-up|slide-left|pop), trans (in-transition: fade, slide-left/right/up/down, zoom-in, zoom-out, wipe-right/left/down/up, circle) with transDur, filter (bw|warm|cool|vivid|fade|cinema|sepia) and bright/contrast/sat colour adjust.
-- KEYFRAMES: set_keyframes(clip, prop, keys) animates x, y, scale, rot or opacity over time (t = seconds from clip start; ease linear|in|out|inout|hold). Use it for moves, pulses, spins, fades in and out.
-- GRAPHICS: add_svg lets you design shapes, icons, lower-thirds, title cards, stickers and badges as SVG. Always include a viewBox. It becomes a transparent image clip you can animate with anim, trans and keyframes.
-- Audio: one audio source is exported without re-encoding (the first audio-track clip, else the first video's audio, ignored for sped-up video); audio must be AAC (.m4a/.mp4). No mixing yet.
+    private fun autoGroups(text: String) {
+        val t = text.lowercase()
+        fun has(vararg k: String) = k.any { t.contains(it) }
+        if (has("svg", "graphic", "icon", "sticker", "shape", "title card", "lower third", "lower-third", "logo", "badge", "illustration", "powerpoint", "slide", "presentation", "diagram", "رسم", "شكل", "أيقون", "ايقون", "عرض", "شرائح", "تصميم", "بوربوينت")) groups.add("graphics")
+        if (has("animat", "keyframe", "move", "slide in", "spin", "rotate", "bounce", "pulse", "fade", "حرك", "تحريك", "دوّر", "دور")) { groups.add("motion"); groups.add("effects") }
+        if (has("transition", "filter", "speed", "slow", "fast", "zoom", "pan", "ken", "color", "colour", "bright", "contrast", "outline", "انتقال", "فلتر", "سرعة", "تكبير", "لون")) groups.add("effects")
+        if (has("http://", "https://", "download", "url", "تحميل", "رابط")) groups.add("media")
+        if (has("split", "cut", "duplicate", "copy", "track", "قص", "نسخ", "مسار")) groups.add("edit")
+    }
 
-INCREMENTAL EDITS (important): every request adds to or changes the existing timeline. NEVER rebuild or clear it, never delete or overwrite clips the user did not ask you to touch. Several tasks in one message or across messages accumulate: use add_clip for new things, update_clip for changes, delete_clip only for what was asked. Each edit is undoable by the user.
+    private val system = """You are ReelCode, a video-editing agent in an Android app. You edit a real timeline (tracks: video, image, text, audio) that the user also sees and can edit by hand. Be brief.
 
-BATCHING: the provider rate-limits requests. Make as many tool calls as you can in ONE reply (for example all add_clip calls together) instead of one call per reply, and finish with a short answer. If a turn was interrupted, the timeline already contains what was done: call get_timeline first and continue only what is missing; never re-add things that exist.
+WORKFLOW: 1) get_timeline if you need the state (it is also given below). 2) Think of a one-line plan. 3) Act: make ALL needed tool calls in ONE reply (the provider rate-limits). 4) Reply with one or two short sentences in the user's language. No JSON, no long explanations.
+If a request needs more tools, call use_tools first (groups: graphics, motion, edit, media, effects). They load on demand.
 
-WORKFLOW: list_files and media_info to see media; use add_clip/update_clip/delete_clip; call check_timeline; then reply briefly in the user's language saying what you did. Media comes from the user (+Media button, they tell you the paths) or download_media from a direct URL. Do not export unless asked. Keep replies short and plain; do not paste JSON in chat."""
+RULES
+- Never rebuild or clear the timeline. Add with add_clip, change with update_clip, delete only what was asked. Earlier edits and parallel tasks accumulate. After an interrupted turn, call get_timeline and continue only what is missing.
+- Canvas default 9:16 (720x1280); set_canvas changes it. Coordinates x,y,w,h are fractions of the canvas; x,y = center.
+- Clip kind comes from the file: IMAGE clips are STATIC (still frame, free duration) unless the user asks for motion. VIDEO clips are limited by their source length (use in = trim start, dur). TEXT clips: text, size px, color, bg, y (title about 0.5, lower third 0.8), Arabic ok. Text over an image goes on a text clip; never change the image for it.
+- Media comes from the user (paths via list_files) or media tools. Do not export unless asked (render_video). Export uses one AAC audio source, no mixing."""
 
     private fun callModel(): JSONObject {
         val msgs = JSONArray()
         val cur = try { host.exec("get_timeline", JSONObject()) } catch (_: Throwable) { "{}" }
         msgs.put(JSONObject().put("role", "system").put("content", system +
+            (if (groups.isEmpty()) "" else "\n\nLOADED TOOL GROUPS:\n" + groups.joinToString("\n") { it + ": " + GROUP_DOC[it] }) +
             "\n\nCURRENT TIMELINE (authoritative and live: the user may have edited it by hand since your last turn; always build on it):\n" + cur))
         for (m in trimmed()) msgs.put(m)
         val body = JSONObject().put("model", prefs.model).put("messages", msgs)
@@ -274,7 +328,7 @@ WORKFLOW: list_files and media_info to see media; use add_clip/update_clip/delet
                 lastCall = System.currentTimeMillis()
             }
             try {
-                return Http.streamChat(prefs.baseUrl + "/chat/completions", prefs.apiKey, body) { host.progress(it) }
+                return Http.streamChat(prefs.baseUrl + "/chat/completions", prefs.apiKey, body, 240_000L) { host.progress(it) }
             } catch (e: HttpStatusException) {
                 val retryable = e.code == 429 || e.code in 500..599 || e.code == 408
                 if (!retryable || attempt >= 5) throw e
@@ -308,6 +362,16 @@ WORKFLOW: list_files and media_info to see media; use add_clip/update_clip/delet
                     host.say("⬇️ ${args.optString("path")}")
                     val f = project.resolve(args.optString("path")) ?: return "error: bad path"
                     Http.download(args.optString("url"), f)
+                }
+                "use_tools" -> {
+                    val arr = args.optJSONArray("groups")
+                    val sb = StringBuilder()
+                    if (arr != null) for (i in 0 until arr.length()) {
+                        val g = arr.optString(i).lowercase()
+                        if (GROUP_DOC.containsKey(g)) { groups.add(g); sb.append(g).append(": ").append(GROUP_DOC[g]).append("\n") }
+                        else sb.append("unknown group $g (use graphics, motion, edit, media, effects)\n")
+                    }
+                    if (sb.isEmpty()) "error: pass groups" else "ok, loaded:\n$sb"
                 }
                 "add_svg" -> {
                     val svgText = args.optString("svg")
@@ -359,6 +423,7 @@ WORKFLOW: list_files and media_info to see media; use add_clip/update_clip/delet
     /** Runs on a background thread. Returns final assistant text. */
     /** Add a new user message and run the turn. On failure history is kept so resume() continues the same turn. */
     fun send(userText: String): String {
+        groups.clear(); autoGroups(userText)
         history.add(JSONObject().put("role", "user").put("content", userText))
         save()
         return loop()
@@ -374,30 +439,62 @@ WORKFLOW: list_files and media_info to see media; use add_clip/update_clip/delet
     /** Continue the same turn after an error: completed tool calls are in history and are never re-run. */
     fun resume(): String = loop()
 
+    class EmptyReplyException(msg: String) : RuntimeException(msg)
+    class CancelledException : RuntimeException("stopped")
+
     private fun loop(): String {
         var steps = 0
+        var empties = 0
+        val myGen = ++turnGen
         while (steps < 20) {
+            if (turnGen != myGen) throw CancelledException()
             steps++
+            host.progress("🤔 thinking… (step $steps)")
+            DebugLog.log("model call step=$steps history=${history.size}")
             val m = callModel()
+            if (turnGen != myGen) throw CancelledException()
             val content = if (m.isNull("content")) "" else m.optString("content", "")
             val calls = m.optJSONArray("tool_calls")
+            val finish = m.optString("_finish", "")
+            if ((calls == null || calls.length() == 0) && content.isBlank()) {
+                val why = "empty model reply (finish=$finish" + (if (m.has("_reasoning")) ", it only sent reasoning text" else "") + ")"
+                DebugLog.log(why)
+                empties++
+                if (empties <= 2) {
+                    host.progress("⚠️ empty reply from the model, asking again ($empties/2)")
+                    Thread.sleep(1200)
+                    continue
+                }
+                val r = m.optString("_reasoning", "")
+                if (r.isNotBlank()) { save(); return "(the model sent no answer, only its reasoning)\n" + r.take(1200) }
+                throw EmptyReplyException(why + ". Try another model in settings, or press Retry.")
+            }
             val am = JSONObject().put("role", "assistant").put("content", content)
             if (calls != null && calls.length() > 0) am.put("tool_calls", calls)
             history.add(am)
-            if (calls == null || calls.length() == 0) { save(); return content }
+            if (calls == null || calls.length() == 0) { save(); DebugLog.log("final reply ${content.length} chars"); return content }
             for (i in 0 until calls.length()) {
+                if (turnGen != myGen) throw CancelledException()
                 val call = calls.getJSONObject(i)
                 val fn = call.getJSONObject("function")
-                val args = try { JSONObject(fn.optString("arguments", "{}").ifBlank { "{}" }) } catch (_: Throwable) { JSONObject() }
+                val name = fn.optString("name")
+                val rawArgs = fn.optString("arguments", "{}").ifBlank { "{}" }
                 val cid = call.optString("id")
-                var res = if (cid.isNotEmpty() && done.containsKey(cid)) done[cid]!! else runTool(fn.getString("name"), args)
+                val parsed = try { JSONObject(rawArgs) } catch (_: Throwable) { null }
+                host.progress("🔧 $name")
+                var res = if (cid.isNotEmpty() && done.containsKey(cid)) done[cid]!!
+                    else if (parsed == null) "error: the arguments of this tool call were not valid JSON (finish=$finish, ${rawArgs.length} chars, probably cut off). Send smaller pieces, for example a simpler SVG."
+                    else runTool(name, parsed)
                 if (cid.isNotEmpty()) done[cid] = res
+                DebugLog.log("tool $name -> ${res.take(160)}")
                 if (res.length > 6000) res = res.take(6000) + "\n...(truncated)"
                 history.add(JSONObject().put("role", "tool").put("tool_call_id", call.optString("id")).put("content", res))
             }
             save()
         }
         save()
-        return "(stopped after too many steps)"
+        return "(stopped after too many steps; the work done so far is in the timeline)"
     }
+
+    fun cancel() { turnGen++ }
 }
