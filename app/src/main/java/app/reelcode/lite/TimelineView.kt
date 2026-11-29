@@ -91,7 +91,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
     private val d = resources.displayMetrics.density
     private val labelW = 96 * d
     private val rulerH = 28 * d
-    private val rowH = 64 * d
+    private val rowH = 78 * d
     private val handleW = 24 * d
     var pps = 90f            // pixels per second
     var scrollSec = 0.0
@@ -125,14 +125,14 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
     }
 
     /** VN style: the playhead is fixed at the centre of the lane area and the timeline scrolls under it. */
-    private fun cx() = labelW + (width - labelW) / 2f
+    private fun cx() = labelW + (width - labelW) * 0.2f
     private fun xOf(t: Double) = cx() + ((t - playhead) * pps).toFloat()
     private fun tOf(x: Float) = (x - cx()) / pps + playhead
     private var origPlayhead = 0.0
     private var pendingSel: JSONObject? = null
     private var pendingRow = 0
 
-    private fun hint(type: String) = when (type) { "text" -> "اضغط لإضافة نص / ترجمة"; "image" -> "اضغط لإضافة ملصق / تراكب"; "video" -> "اضغط لإضافة فيديو"; else -> "اضغط لإضافة موسيقى" }
+    private fun hint(type: String) = when (type) { "text" -> "استخدم + على اليسار لإضافة نص / ترجمة"; "image" -> "استخدم + على اليسار لإضافة ملصق / تراكب"; "video" -> "استخدم + على اليسار لإضافة فيديو"; else -> "استخدم + على اليسار لإضافة موسيقى" }
 
     /** Junction "+" markers: between touching clips (transition) and after the last clip of a track (add more). */
     private inline fun forJunctions(block: (x: Float, cy: Float, clip: JSONObject?, type: String, row: Int) -> Unit) {
@@ -149,7 +149,6 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                 if (Math.abs(a.optDouble("start", 0.0) + a.optDouble("dur", 0.0) - b.optDouble("start", 0.0)) < 0.08) block(xOf(b.optDouble("start", 0.0)), cy, b, type, i)
             }
             val last = list.last()
-            if (type == "video") block(xOf(last.optDouble("start", 0.0) + last.optDouble("dur", 0.0)) + 22 * d, cy, null, type, i)
         }
     }
 
@@ -321,9 +320,9 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
         forJunctions { x, cy, clip, _, _ ->
             if (x > labelW - 4 * d && x < width + 10 * d) {
                 paint.color = if (clip != null && clip.optString("trans", "none") != "none") 0xFFFDE047.toInt() else 0xFFFFFFFF.toInt()
-                c.drawCircle(x, cy, 11 * d, paint)
-                text.color = 0xFF111827.toInt(); text.textSize = 15 * d; text.textAlign = Paint.Align.CENTER
-                c.drawText(if (clip != null && clip.optString("trans", "none") != "none") "\u22C8" else "+", x, cy + 5.5f * d, text)
+                c.drawCircle(x, cy, 17 * d, paint)
+                text.color = 0xFF111827.toInt(); text.textSize = 22 * d; text.textAlign = Paint.Align.CENTER
+                c.drawText(if (clip != null && clip.optString("trans", "none") != "none") "\u22C8" else "+", x, cy + 8f * d, text)
                 text.textAlign = Paint.Align.LEFT; text.textSize = 12 * d
             }
         }
@@ -367,13 +366,11 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                 origScroll = scrollSec; origPlayhead = playhead
                 val row = rowAt(e.y)
                 var jhit: JSONObject? = null; var jend: String? = null
-                forJunctions { x, cy, clip, type, _ -> if (Math.abs(e.x - x) < 16 * d && Math.abs(e.y - cy) < 20 * d) { if (clip != null) jhit = clip else jend = type } }
+                forJunctions { x, cy, clip, type, _ -> if (Math.abs(e.x - x) < 26 * d && Math.abs(e.y - cy) < 34 * d) { if (clip != null) jhit = clip else jend = type } }
                 if (e.y < rulerH && e.x > labelW) {
                     mode = Mode.SCRUB
                 } else if (jhit != null) {
                     mode = Mode.NONE; cb.onJunction(jhit!!.optString("id"))
-                } else if (jend != null) {
-                    mode = Mode.NONE; cb.onAddLane(jend!!)
                 } else if (e.x < labelW && row >= 0) {
                     val trk = tl.tracks().getJSONObject(row)
                     selTrack = trk.optString("id")
@@ -381,8 +378,6 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                     mode = Mode.NONE
                     if (trk.optString("type") == "video" && e.x > 50 * d) cb.onCover() else cb.onAddLane(trk.optString("type"))
                     cb.onSelect(); invalidate()
-                } else if (row >= 0 && e.x > labelW && tl.tracks().getJSONObject(row).getJSONArray("clips").length() == 0) {
-                    mode = Mode.NONE; cb.onAddLane(tl.tracks().getJSONObject(row).optString("type"))
                 } else {
                     val cl = clipAt(row, e.x)
                     pendingSel = null
