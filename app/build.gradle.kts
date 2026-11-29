@@ -10,8 +10,8 @@ android {
         applicationId = "app.reelcode.lite"
         minSdk = 21
         targetSdk = 28
-        versionCode = 7
-        versionName = "0.7.0"
+        versionCode = 8
+        versionName = "0.8.0"
     }
     val ks = System.getenv("KEYSTORE_PATH")
     signingConfigs {
@@ -41,4 +41,5 @@ android {
 
 dependencies {
     implementation("com.caverock:androidsvg-aar:1.4")
+    implementation("com.airbnb.android:lottie:6.4.0")
 }
