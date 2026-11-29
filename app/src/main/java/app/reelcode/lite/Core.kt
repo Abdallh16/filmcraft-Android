@@ -43,6 +43,18 @@ class Prefs(ctx: Context) {
     var model: String
         get() = p.getString("model", "") ?: ""
         set(v) { p.edit().putString("model", v.trim()).apply() }
+    var visionOn: Boolean
+        get() = p.getBoolean("v_on", true)
+        set(v) { p.edit().putBoolean("v_on", v).apply() }
+    var visionBase: String
+        get() = p.getString("v_base", "") ?: ""
+        set(v) { p.edit().putString("v_base", v.trim().trimEnd('/')).apply() }
+    var visionKey: String
+        get() = p.getString("v_key", "") ?: ""
+        set(v) { p.edit().putString("v_key", v.trim()).apply() }
+    var visionModel: String
+        get() = p.getString("v_model", "") ?: ""
+        set(v) { p.edit().putString("v_model", v.trim()).apply() }
     fun keyOf(name: String): String = p.getString("mk_$name", "") ?: ""
     fun setKey(name: String, v: String) { p.edit().putString("mk_$name", v.trim()).apply() }
     var ctxOverride: Int
