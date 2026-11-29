@@ -43,6 +43,21 @@ object MediaSearch {
         return (0 until a.length()).map { val p = a.getJSONObject(it); val s = p.getJSONObject("src")
             Item(p.optString("alt").ifEmpty { "Pexels photo" }, listOf(s.optString("large2x"), s.optString("large")), p.optString("photographer"), "Pexels License (free, attribution optional)", p.optString("url"), "jpg", p.optInt("width"), p.optInt("height")) }
     }
+    /** Giphy: short looping clips and stickers as mp4. Key typed in Settings. Terms: show "Powered by GIPHY" credit (written to credits.txt). */
+    private fun giphy(key: String, q: String, n: Int, stickers: Boolean): List<Item> {
+        val o = JSONObject(get("https://api.giphy.com/v1/" + (if (stickers) "stickers" else "gifs") + "/search?api_key=${enc(key)}&q=${enc(q)}&limit=$n&rating=g", emptyMap()))
+        val arr = o.optJSONArray("data") ?: return emptyList()
+        val out = ArrayList<Item>()
+        for (i in 0 until arr.length()) {
+            val g = arr.getJSONObject(i)
+            val v = g.optJSONObject("images")?.optJSONObject("original_mp4") ?: g.optJSONObject("images")?.optJSONObject("fixed_height")
+            val u = v?.optString("mp4").orEmpty().ifEmpty { v?.optString("url").orEmpty() }
+            if (u.isEmpty()) continue
+            out.add(Item(g.optString("title").ifEmpty { "GIPHY clip" }, listOf(u), g.optString("username"), "GIPHY (Powered by GIPHY, see GIPHY terms)", g.optString("url"), "mp4", v?.optString("width")?.toIntOrNull() ?: 0, v?.optString("height")?.toIntOrNull() ?: 0, v?.optString("mp4_size")?.let { 0.0 } ?: 0.0))
+        }
+        return out
+    }
+
     private fun pexelsVideos(key: String, q: String, n: Int, orient: String): List<Item> {
         val o = JSONObject(get("https://api.pexels.com/videos/search?query=${enc(q)}&per_page=$n" + (if (orient.isNotEmpty()) "&orientation=$orient" else ""), mapOf("Authorization" to key)))
         val a = o.optJSONArray("videos") ?: return emptyList()
@@ -173,16 +188,17 @@ object MediaSearch {
         val count = countIn.coerceIn(1, 8)
         val dl = downloadIn.coerceIn(0, count)
         val t = type.lowercase()
-        val pex = prefs.keyOf("pexels"); val pix = prefs.keyOf("pixabay"); val uns = prefs.keyOf("unsplash"); val fre = prefs.keyOf("freesound")
+        val pex = prefs.keyOf("pexels"); val pix = prefs.keyOf("pixabay"); val uns = prefs.keyOf("unsplash"); val fre = prefs.keyOf("freesound"); val gip = prefs.keyOf("giphy")
         val order: List<String> = when (t) {
             "image", "photo" -> if (source != "auto") listOf(source) else listOfNotNull(if (pex.isNotEmpty()) "pexels" else null, if (uns.isNotEmpty()) "unsplash" else null, if (pix.isNotEmpty()) "pixabay" else null, "openverse", "wikimedia")
-            "video" -> if (source != "auto") listOf(source) else listOfNotNull(if (pex.isNotEmpty()) "pexels" else null, if (pix.isNotEmpty()) "pixabay" else null, "wikimedia")
+            "video" -> if (source != "auto") listOf(source) else listOfNotNull(if (pex.isNotEmpty()) "pexels" else null, if (pix.isNotEmpty()) "pixabay" else null, "wikimedia", if (gip.isNotEmpty()) "giphy" else null)
             "audio", "music", "sfx", "sound" -> if (source != "auto") listOf(source) else listOfNotNull(if (fre.isNotEmpty()) "freesound" else null, "openverse", "wikimedia")
             "icon" -> listOf("iconify")
             "vector", "svg", "illustration" -> listOf("wikimedia")
+            "sticker", "gif" -> listOf("giphy")
             else -> return "error: type must be image, video, audio, icon or vector"
         }
-        val kind = when (t) { "photo" -> "image"; "music", "sfx", "sound" -> "audio"; "svg", "illustration" -> "vector"; else -> t }
+        val kind = when (t) { "photo" -> "image"; "music", "sfx", "sound" -> "audio"; "svg", "illustration" -> "vector"; "gif" -> "sticker"; else -> t }
         val notes = ArrayList<String>()
         for (src in order) {
             val items: List<Item> = try {
@@ -191,6 +207,7 @@ object MediaSearch {
                     "pixabay" -> { if (pix.isEmpty()) { notes.add("pixabay needs its API key (Settings)"); continue }; if (kind == "video") pixabayVideos(pix, q, count) else if (kind == "image") pixabayImages(pix, q, count, orient) else { notes.add("pixabay has no $kind here"); continue } }
                     "unsplash" -> { if (uns.isEmpty()) { notes.add("unsplash needs its Access Key (Settings)"); continue }; if (kind == "image") unsplash(uns, q, count, orient) else { notes.add("unsplash has only images"); continue } }
                     "freesound" -> { if (fre.isEmpty()) { notes.add("freesound needs its API key (Settings)"); continue }; if (kind == "audio") freesound(fre, q, count) else { notes.add("freesound has only audio"); continue } }
+                    "giphy" -> { if (gip.isEmpty()) { notes.add("giphy needs its API key (Settings)"); continue }; if (kind == "video") giphy(gip, q, count, false) else if (kind == "sticker") giphy(gip, q, count, true) else { notes.add("giphy gives video/sticker clips only"); continue } }
                     "openverse" -> if (kind == "image") openverse("images", q, count) else if (kind == "audio") openverse("audio", q, count) else { notes.add("openverse has no $kind"); continue }
                     "wikimedia" -> wikimedia(when (kind) { "image" -> "bitmap"; "video" -> "video"; "audio" -> "audio"; else -> "drawing" }, q, count)
                     "iconify" -> iconify(q, count, color)
@@ -217,7 +234,7 @@ object MediaSearch {
                     if (u.isEmpty()) continue
                     val rel = "assets/$base.${it.ext}"
                     val f = project.resolve(rel) ?: continue
-                    val r = try { Http.download(u, f, if (kind == "video") 80_000_000L else 30_000_000L) } catch (e: Throwable) { "error: ${e.message}" }
+                    val r = try { Http.download(u, f, if (kind == "video" || kind == "sticker") 80_000_000L else 30_000_000L) } catch (e: Throwable) { "error: ${e.message}" }
                     if (r.startsWith("ok")) { okPath = rel; break } else err = r
                 }
                 if (okPath != null) {
@@ -225,7 +242,7 @@ object MediaSearch {
                     var extra = ""
                     try {
                         val f = project.resolve(okPath)!!
-                        if (kind == "image" || kind == "video" || kind == "audio") {
+                        if (kind == "image" || kind == "video" || kind == "audio" || kind == "sticker") {
                             val mi = Media.info(f)
                             if (mi.optString("kind") == "unknown") { f.delete(); sb.append("$line  -> download was not a usable file, skipped\n"); saved--; continue }
                             extra = " (" + (if (mi.optInt("width") > 0) "${mi.optInt("width")}x${mi.optInt("height")} " else "") + (if (mi.optDouble("duration", 0.0) > 0) "${"%.1f".format(mi.optDouble("duration"))}s " else "") + (if (mi.optBoolean("hasAudio", false) && kind == "video") "has sound" else "") + ")"
