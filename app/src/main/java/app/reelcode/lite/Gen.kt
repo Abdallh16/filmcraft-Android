@@ -56,8 +56,8 @@ class Gen(
     fun captions(args: JSONObject, setId: String): String {
         val (cw, ch) = canvas()
         val short = Math.min(cw, ch)
-        val style = args.optString("style", "hormozi").lowercase().let { if (it in captionStyles) it else "hormozi" }
-        val o = preset(style, short)
+        val style = args.optString("style", "hormozi").lowercase().let { if (it in captionStyles || Registry.captionStyle(it) != null) it else "hormozi" }
+        val o = if (style in listOf("hormozi", "tiktok", "word-pop", "minimal", "boxed", "neon", "gradient", "typewriter", "kinetic", "karaoke", "highlight", "outline", "retro")) preset(style, short) else JSONObject(Registry.captionStyle(style)?.toString() ?: "{}").also { pk -> val b0 = preset("hormozi", short); for (k in b0.keys()) if (!pk.has(k)) pk.put(k, b0.get(k)) }
         for (k in listOf("mode", "maxWords", "color", "hlColor", "size", "stroke", "strokeColor", "y", "anim", "upper", "weight", "bg", "glow", "color2", "emphColor", "font", "w", "align")) if (args.has(k) && !args.isNull(k)) o.put(k, args.get(k))
         val segs = JSONArray()
         var sIn = args.optJSONArray("segments")
@@ -443,5 +443,36 @@ class Gen(
             }
         } catch (e: Throwable) { try { root.deleteRecursively() } catch (_: Throwable) {}; return "error: unzip failed, nothing kept: ${e.message}" }
         return "ok: extracted $n files into $base/ (names flattened, nothing overwritten). See list_files."
+    }
+
+    // ------------------------------------------------------------------ registry-backed elements and sounds
+    fun addElement(a: JSONObject): String {
+        val nm = a.optString("name"); val (f, e) = Registry.element(nm) ?: return "error: no element '$nm'. " + Registry.describe()
+        val pass = JSONObject(); for (k in listOf("start", "dur", "x", "y", "layer", "opacity", "anim", "trans", "transDur", "rot", "w", "h")) if (a.has(k)) pass.put(k, a.get(k))
+        if (!pass.has("w") && e.has("w")) pass.put("w", e.optDouble("w")); if (!pass.has("h") && e.has("h")) pass.put("h", e.optDouble("h"))
+        if (e.optString("svg").isNotEmpty()) {
+            val (cw, ch) = canvas()
+            val svg = e.optString("svg").replace("{c1}", a.optString("color", e.optString("color", "#FFFFFF"))).replace("{c2}", a.optString("color2", e.optString("color2", "#FFD60A")))
+                .replace("{w}", ((pass.optDouble("w", 0.3)) * cw).toInt().toString()).replace("{h}", ((pass.optDouble("h", 0.3)) * ch).toInt().toString())
+            return placeSvg(svg, nm, pass, 0.3, 0.3)
+        }
+        val fileName = e.optString("image").ifEmpty { e.optString("lottie") }
+        val src = File(f, fileName); if (!src.isFile) return "error: element file missing in pack"
+        if (e.optString("lottie").isNotEmpty()) return lottie(JSONObject(pass.toString()).put("json", src.readText()))
+        val rel = "assets/pk_" + (System.currentTimeMillis() % 100000) + "_" + fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val dst = project.resolve(rel) ?: return "error: bad path"; dst.parentFile?.mkdirs(); src.copyTo(dst, true)
+        val c = JSONObject().put("track", "image").put("kind", "image").put("src", rel).put("fit", "contain").put("dup_ok", true).put("dur", 3.0)
+        for (k in pass.keys()) c.put(k, pass.get(k))
+        return runTool("add_clip", c)
+    }
+
+    fun addSound(a: JSONObject): String {
+        val nm = a.optString("name"); val (f, e) = Registry.sound(nm) ?: return "error: no sound '$nm'. " + Registry.describe()
+        val src = File(f, e.optString("file")); if (!src.isFile) return "error: sound file missing in pack"
+        val rel = "assets/pk_" + (System.currentTimeMillis() % 100000) + "_" + src.name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val dst = project.resolve(rel) ?: return "error: bad path"; dst.parentFile?.mkdirs(); src.copyTo(dst, true)
+        val c = JSONObject().put("track", "audio").put("kind", "audio").put("src", rel).put("start", a.optDouble("start", 0.0)).put("role", e.optString("role", "sfx")).put("volume", a.optDouble("volume", e.optDouble("volume", 0.8))).put("dup_ok", true)
+        if (a.has("dur")) c.put("dur", a.optDouble("dur"))
+        return runTool("add_clip", c)
     }
 }
