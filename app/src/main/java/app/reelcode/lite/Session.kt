@@ -27,7 +27,7 @@ object Session {
             app = ctx.applicationContext
             DebugLog.init(app)
             prefs = Prefs(app)
-            project = Project(app)
+            project = Project(app, Projects.current(app))
             tl = Timeline(project)
             agent = Agent(prefs, project, host)
             exporter = Exporter(project.dir, main)
@@ -38,6 +38,14 @@ object Session {
                     override fun onAvailable(n: android.net.Network) { main.postDelayed({ ui?.autoResume("network is back") }, 2000) }
                 })
             } catch (_: Throwable) {}
+        }
+        // opened a different project from the home screen: rebuild the per-project state
+        if (!Session.busy && !Session.exporting) {
+            val want = Projects.current(app)
+            if (project.id != want) {
+                try { agent.cancel() } catch (_: Throwable) {}
+                project = Project(app, want); tl = Timeline(project); agent = Agent(prefs, project, host); exporter = Exporter(project.dir, main)
+            }
         }
         agent.host = host
     }
