@@ -9,6 +9,29 @@ import java.io.File
 /** Source of truth for the edit: canvas + tracks + clips. Mutated on the UI thread only. */
 fun clipKind(tr: JSONObject, c: JSONObject): String = c.optString("kind").ifEmpty { tr.optString("type") }
 
+/** Detects image/video/audio from the first bytes of the file (names may have no or a wrong extension), falling back to the extension. */
+fun sniffKind(f: File?, src: String): String {
+    try {
+        if (f != null && f.exists() && f.length() > 12) {
+            val b = ByteArray(16)
+            val n = f.inputStream().use { it.read(b) }
+            fun at(i: Int, s: String) = n >= i + s.length && String(b, i, s.length, Charsets.ISO_8859_1) == s
+            val u = { i: Int -> b[i].toInt() and 0xFF }
+            if (u(0) == 0xFF && u(1) == 0xD8) return "image"
+            if (u(0) == 0x89 && at(1, "PNG")) return "image"
+            if (at(0, "GIF8") || at(0, "BM")) return "image"
+            if (at(0, "RIFF") && at(8, "WEBP")) return "image"
+            if (at(0, "RIFF") && at(8, "WAVE")) return "audio"
+            if (at(0, "ID3") || at(0, "OggS") || at(0, "fLaC")) return "audio"
+            if (u(0) == 0xFF && (u(1) and 0xE0) == 0xE0) return "audio"
+            if (at(4, "ftyp")) { return if (at(8, "M4A") || at(8, "M4B")) "audio" else "video" }
+            if (u(0) == 0x1A && u(1) == 0x45) return "video"
+            if (at(0, "<svg") || at(0, "<?xml")) return "svg"
+        }
+    } catch (_: Throwable) {}
+    return extKind(src)
+}
+
 fun extKind(src: String): String {
     val n = src.lowercase()
     return when {
@@ -28,7 +51,7 @@ fun clampMediaDur(c: JSONObject) {
     }
 }
 
-class Timeline(private val project: Project) {
+class Timeline(val project: Project) {
     var root = JSONObject()
     private val file = File(project.dir.parentFile, "timeline.json")
 
@@ -225,7 +248,8 @@ object Media {
     fun info(f: File): JSONObject {
         val o = JSONObject()
         val name = f.name.lowercase()
-        val isImg = name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".webp") || name.endsWith(".bmp") || name.endsWith(".gif")
+        val sk = sniffKind(f, f.name)
+        val isImg = sk == "image" || name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png") || name.endsWith(".webp") || name.endsWith(".bmp") || name.endsWith(".gif")
         if (isImg) {
             val op = BitmapFactory.Options()
             op.inJustDecodeBounds = true
@@ -281,8 +305,9 @@ fun Timeline.tool(name: String, a: JSONObject): String {
         "add_clip" -> {
             val key = a.optString("track")
             val src = a.optString("src")
-            val kind = if (src.isNotEmpty()) (a.optString("kind").takeIf { it in listOf("image", "video", "audio") } ?: extKind(src))
+            val kind = if (src.isNotEmpty()) (a.optString("kind").takeIf { it in listOf("image", "video", "audio") } ?: sniffKind(project.resolve(src), src))
                 else if (a.optString("text").isNotEmpty()) "text" else (track(key)?.optString("type") ?: key)
+            if (kind == "svg") return "error: $src is an SVG text file, not media. Use add_svg to place a graphic."
             var tr = track(key)
             if (tr == null || tr.optString("type") != kind) tr = firstTrackOfType(kind) ?: (if (kind in listOf("video", "image", "text", "audio")) addTrack(kind) else null)
             if (tr == null) return "error: unknown track '$key'"
@@ -308,7 +333,6 @@ fun Timeline.tool(name: String, a: JSONObject): String {
                 for (i in 0 until cs.length()) end = Math.max(end, cs.getJSONObject(i).optDouble("start") + cs.getJSONObject(i).optDouble("dur"))
                 f.put("start", end)
             }
-            if (kind == "image" && !f.has("kbz1") && !f.has("anim")) { f.put("kbz0", 1.0); f.put("kbz1", 1.12) }
             if (kind == "video" || kind == "audio") clampMediaDur(f)
             val c = addClip(tr.optString("id"), f) ?: return "error: add failed"
             "ok: clip ${c.optString("id")} (${kind}) on ${tr.optString("name")} start ${c.optDouble("start")} dur ${c.optDouble("dur")}"
