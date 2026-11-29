@@ -32,6 +32,12 @@ object Session {
             agent = Agent(prefs, project, host)
             exporter = Exporter(project.dir, main)
             ready = true
+            try {
+                val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(n: android.net.Network) { main.postDelayed({ ui?.autoResume("network is back") }, 2000) }
+                })
+            } catch (_: Throwable) {}
         }
         agent.host = host
     }
