@@ -1,7 +1,10 @@
 package app.reelcode.lite
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import java.io.File
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -9,7 +12,56 @@ import android.view.MotionEvent
 import android.view.View
 import org.json.JSONObject
 
+object Thumbs {
+    private val cache = android.util.LruCache<String, Bitmap>(48)
+    private val busy = HashSet<String>()
+    private val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val ui = android.os.Handler(android.os.Looper.getMainLooper())
+
+    fun get(dir: File, src: String, kind: String, inSec: Double, onLoaded: () -> Unit): Bitmap? {
+        val key = "$src@${inSec.toInt()}"
+        cache.get(key)?.let { return it }
+        if (!busy.add(key)) return null
+        pool.execute {
+            var out: Bitmap? = null
+            try {
+                val f = File(dir, src)
+                if (kind == "image") {
+                    val op = BitmapFactory.Options(); op.inJustDecodeBounds = true
+                    BitmapFactory.decodeFile(f.absolutePath, op)
+                    var ss = 1
+                    while (op.outWidth / (ss * 2) >= 160) ss *= 2
+                    val o2 = BitmapFactory.Options(); o2.inSampleSize = ss
+                    out = BitmapFactory.decodeFile(f.absolutePath, o2)
+                } else if (kind == "video") {
+                    val r = android.media.MediaMetadataRetriever()
+                    try {
+                        r.setDataSource(f.absolutePath)
+                        val b = r.getFrameAtTime((inSec * 1_000_000).toLong(), android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        if (b != null) { val w = 160; val h = Math.max(1, b.height * w / Math.max(1, b.width)); out = Bitmap.createScaledBitmap(b, w, h, true); if (out !== b) b.recycle() }
+                    } finally { try { r.release() } catch (_: Throwable) {} }
+                }
+            } catch (_: Throwable) {}
+            if (out != null) cache.put(key, out)
+            ui.post { busy.remove(key); if (out != null) onLoaded() }
+        }
+        return null
+    }
+}
+
 class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callbacks) : View(ctx) {
+    var projectDir: File? = null
+    private val pinch = android.view.ScaleGestureDetector(ctx, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(d: android.view.ScaleGestureDetector): Boolean {
+            val f = d.scaleFactor
+            val focusSec = tOf(d.focusX)
+            pps = (pps * f).coerceIn(20f, 500f)
+            scrollSec = Math.max(0.0, focusSec - (d.focusX - labelW) / pps)
+            scaling = true
+            invalidate(); return true
+        }
+    })
+    private var scaling = false
     interface Callbacks {
         fun onSeek(t: Double)
         fun onSelect()
@@ -19,7 +71,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
     private val d = resources.displayMetrics.density
     private val labelW = 72 * d
     private val rulerH = 28 * d
-    private val rowH = 54 * d
+    private val rowH = 68 * d
     private val handleW = 14 * d
     var pps = 90f            // pixels per second
     var scrollSec = 0.0
@@ -44,6 +96,8 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
     private var dragTrackIdx = 0
 
     init { text.textSize = 12 * d }
+
+    private fun badge(kind: String) = when (kind) { "video" -> "VID"; "image" -> "IMG"; "text" -> "T"; else -> "AUD" }
 
     private fun colorFor(type: String): Int = when (type) {
         "video" -> 0xFF3B82F6.toInt(); "image" -> 0xFF10B981.toInt()
@@ -80,10 +134,28 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                 val x1 = xOf(cl.optDouble("start", 0.0) + cl.optDouble("dur", 0.0))
                 if (x1 < labelW || x0 > width) continue
                 rect.set(Math.max(x0, labelW), top + 4 * d, x1, top + rowH - 4 * d)
-                paint.color = colorFor(type)
+                val kind = clipKind(tr, cl)
+                paint.color = colorFor(kind)
                 paint.alpha = if (tr.optBoolean("muted", false)) 90 else 255
                 c.drawRoundRect(rect, 6 * d, 6 * d, paint)
                 paint.alpha = 255
+                // thumbnail strip for image and video clips
+                val dir = projectDir
+                if ((kind == "image" || kind == "video") && dir != null) {
+                    val th = Thumbs.get(dir, cl.optString("src"), kind, cl.optDouble("in", 0.0)) { invalidate() }
+                    if (th != null) {
+                        c.save()
+                        c.clipRect(rect.left + 2 * d, rect.top + 2 * d, rect.right - 2 * d, rect.bottom - 2 * d)
+                        val h = rect.height() - 4 * d
+                        val w = h * th.width / Math.max(1, th.height)
+                        var x = x0
+                        while (x < rect.right) {
+                            if (x + w > rect.left) c.drawBitmap(th, null, RectF(x, rect.top + 2 * d, x + w, rect.top + 2 * d + h), null)
+                            x += w
+                        }
+                        c.restore()
+                    }
+                }
                 val sel = cl.optString("id") == selClip
                 if (sel) {
                     paint.style = Paint.Style.STROKE; paint.strokeWidth = 2.5f * d; paint.color = 0xFFFFFFFF.toInt()
@@ -95,13 +167,33 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                 }
                 c.save()
                 c.clipRect(rect.left + 8 * d, rect.top, rect.right - 8 * d, rect.bottom)
-                text.color = 0xFF111111.toInt()
-                val label = when (type) {
+                val label = when (kind) {
                     "text" -> cl.optString("text").replace('\n', ' ')
                     else -> cl.optString("src").substringAfterLast('/')
                 }
-                c.drawText(label, rect.left + 10 * d, rect.centerY() + 4 * d, text)
+                val extra = if (kind == "video" && cl.optDouble("speed", 1.0) != 1.0) " ${cl.optDouble("speed")}x" else ""
+                val lh = 16 * d
+                paint.color = 0xB3000000.toInt()
+                c.drawRect(rect.left, rect.bottom - lh, rect.right, rect.bottom, paint)
+                text.color = 0xFFFFFFFF.toInt(); text.textSize = 11 * d
+                c.drawText(badge(kind) + " " + label + extra, rect.left + 8 * d, rect.bottom - 4 * d, text)
+                text.textSize = 12 * d
                 c.restore()
+                // keyframe diamonds
+                val kf = cl.optJSONObject("kf")
+                if (kf != null) {
+                    paint.color = 0xFFFDE047.toInt()
+                    for (p in kf.keys()) {
+                        val arr = kf.getJSONArray(p)
+                        for (q in 0 until arr.length()) {
+                            val kx = xOf(cl.optDouble("start", 0.0) + arr.getJSONObject(q).optDouble("t"))
+                            if (kx < labelW || kx > width) continue
+                            val ky = rect.top + 8 * d
+                            val dp = Path(); dp.moveTo(kx, ky - 5 * d); dp.lineTo(kx + 5 * d, ky); dp.lineTo(kx, ky + 5 * d); dp.lineTo(kx - 5 * d, ky); dp.close()
+                            c.drawPath(dp, paint)
+                        }
+                    }
+                }
             }
         }
         // labels
@@ -115,7 +207,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
             text.color = 0xFFE5E7EB.toInt()
             c.drawText(tr.optString("name").take(9), 10 * d, top + rowH / 2 - 2 * d, text)
             text.color = 0xFF9CA3AF.toInt()
-            c.drawText(if (tr.optBoolean("muted", false)) "muted" else tr.optString("type"), 10 * d, top + rowH / 2 + 14 * d, text)
+            c.drawText(if (tr.optBoolean("muted", false)) "muted" else badge(tr.optString("type")), 10 * d, top + rowH / 2 + 14 * d, text)
         }
         // ruler
         paint.color = 0xFF14161B.toInt()
@@ -167,6 +259,12 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        pinch.onTouchEvent(e)
+        if (e.pointerCount > 1 || scaling) {
+            if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) scaling = false
+            parent?.requestDisallowInterceptTouchEvent(true)
+            return true
+        }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = e.x; downY = e.y; moved = false
@@ -214,13 +312,13 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                         val end = origStart + origDur
                         val ns = snap(clamp(origStart + dx / pps, 0.0, end - 0.2))
                         val delta = ns - origStart
-                        if (c.has("in") || isMedia(c)) c.put("in", Math.max(0.0, origIn + delta))
+                        if (isMedia(c)) c.put("in", Math.max(0.0, origIn + delta * c.optDouble("speed", 1.0)))
                         c.put("start", ns); c.put("dur", end - ns)
                         invalidate() } }
                     Mode.TRIM_R -> { val c = dragClip; if (c != null && moved) {
                         var nd = snap(Math.max(0.2, origDur + dx / pps))
                         val src = c.optDouble("srcDur", 0.0)
-                        if (src > 0) nd = Math.min(nd, Math.max(0.2, src - c.optDouble("in", 0.0)))
+                        if (src > 0) nd = Math.min(nd, Math.max(0.2, (src - c.optDouble("in", 0.0)) / Math.max(0.1, c.optDouble("speed", 1.0))))
                         c.put("dur", nd)
                         invalidate() } }
                     else -> {}
@@ -243,7 +341,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
         return true
     }
 
-    private fun isMedia(c: JSONObject) = c.has("srcDur")
+    private fun isMedia(c: JSONObject) = c.has("srcDur") && c.optString("kind") != "image"
     private fun clamp(v: Double, a: Double, b: Double) = Math.max(a, Math.min(b, v))
     private fun snap(v: Double) = Math.round(v * 20.0) / 20.0
 
@@ -253,7 +351,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
         if (row < 0 || row == dragTrackIdx) return
         val from = tl.tracks().getJSONObject(dragTrackIdx)
         val to = tl.tracks().getJSONObject(row)
-        if (from.optString("type") != to.optString("type")) return
+        if (from.optString("type") != to.optString("type") || from.optString("type") != clipKind(from, c)) return
         val cs = from.getJSONArray("clips")
         val keep = org.json.JSONArray()
         for (i in 0 until cs.length()) if (cs.getJSONObject(i).optString("id") != c.optString("id")) keep.put(cs.getJSONObject(i))
