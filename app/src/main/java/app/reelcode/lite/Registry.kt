@@ -106,4 +106,93 @@ object Registry {
 
     fun removePack(id: String) { try { File(dir(), id).deleteRecursively() } catch (_: Throwable) {}; cache = null }
     fun packList(): List<Triple<String, String, String>> = packs().map { (f, p) -> Triple(f.name, p.optString("name", f.name), listOf("transitions", "elements", "sounds", "captionStyles").joinToString(" ") { k -> "${p.optJSONArray(k)?.length() ?: 0} ${k.take(5)}" }) }
+
+    private val KINDS = listOf("transitions", "elements", "sounds", "captionStyles")
+
+    /** (kind, name) of every item in a pack. */
+    fun itemsOfPack(id: String): List<Pair<String, String>> {
+        val p = packs().firstOrNull { it.first.name == id }?.second ?: return emptyList()
+        val out = ArrayList<Pair<String, String>>()
+        for (k in KINDS) { val a = p.optJSONArray(k) ?: continue; for (i in 0 until a.length()) out.add(Pair(k, a.optJSONObject(i)?.optString("name") ?: "?")) }
+        return out
+    }
+    fun itemJson(id: String, kind: String, name: String): JSONObject? {
+        val a = packs().firstOrNull { it.first.name == id }?.second?.optJSONArray(kind) ?: return null
+        for (i in 0 until a.length()) if (a.getJSONObject(i).optString("name") == name) return a.getJSONObject(i)
+        return null
+    }
+    private fun writePack(id: String, p: JSONObject) { File(File(dir(), id), "pack.json").writeText(p.toString()); cache = null }
+    private fun readPack(id: String): JSONObject? = try { JSONObject(File(File(dir(), id), "pack.json").readText()) } catch (_: Throwable) { null }
+
+    /** Removes one item (its files are kept if another item uses them; unused files are deleted). */
+    @Synchronized fun removeItem(id: String, kind: String, name: String): String {
+        val p = readPack(id) ?: return "error: pack not found"
+        val a = p.optJSONArray(kind) ?: return "error: no such item"; val out = JSONArray(); var found: JSONObject? = null
+        for (i in 0 until a.length()) { val o = a.getJSONObject(i); if (o.optString("name") == name && found == null) found = o else out.put(o) }
+        if (found == null) return "error: no such item"
+        p.put(kind, out); writePack(id, p)
+        for (k in listOf("file", "image", "lottie")) { val fn = found.optString(k); if (fn.isNotEmpty() && !p.toString().contains("\"" + fn + "\"")) try { File(File(dir(), id), fn).delete() } catch (_: Throwable) {} }
+        return "ok: removed $kind '$name'"
+    }
+
+    /** Replaces an item with edited JSON text (validated). */
+    @Synchronized fun editItem(id: String, kind: String, oldName: String, text: String): String {
+        val n = try { JSONObject(text) } catch (e: Throwable) { return "error: not valid JSON (${e.message})" }
+        val name = n.optString("name").trim(); if (!name.matches(Regex("[A-Za-z0-9_\\- ]{1,40}"))) return "error: name must be letters, digits, - _ and space (max 40)"
+        if (kind == "elements" && n.optString("svg").isNotEmpty()) { try { com.caverock.androidsvg.SVG.getFromString(Svg.sanitize(n.optString("svg").replace("{c1}", "#fff").replace("{c2}", "#fff").replace("{w}", "100").replace("{h}", "100"))) } catch (e: Throwable) { return "error: svg does not parse (${e.message})" } }
+        val p = readPack(id) ?: return "error: pack not found"
+        val a = p.optJSONArray(kind) ?: JSONArray(); val out = JSONArray(); var done = false
+        for (i in 0 until a.length()) { val o = a.getJSONObject(i); if (o.optString("name") == oldName && !done) { out.put(n); done = true } else out.put(o) }
+        if (!done) return "error: item not found"
+        p.put(kind, out); writePack(id, p); return "ok: saved '$name'"
+    }
+
+    /** Adds a user file (sound, image or lottie json) to the user pack as a named item. kind: sound|image|lottie */
+    @Synchronized fun registerFile(kind: String, name: String, src: File, role: String = "sfx"): String {
+        if (!src.isFile) return "error: file not found"
+        val nm = name.trim(); if (!nm.matches(Regex("[A-Za-z0-9_\\- ]{1,40}"))) return "error: name must be letters, digits, - _ and space (max 40)"
+        val d = File(dir(), "user").apply { mkdirs() }
+        val fn = nm.replace(' ', '_') + "_" + (System.currentTimeMillis() % 10000) + "." + (src.extension.ifEmpty { "bin" }.lowercase().replace(Regex("[^a-z0-9]"), ""))
+        src.copyTo(File(d, fn), true)
+        return when (kind) {
+            "sound" -> register("sounds", JSONObject().put("name", nm).put("file", fn).put("role", role).put("volume", 0.8))
+            "image" -> register("elements", JSONObject().put("name", nm).put("image", fn).put("w", 0.3).put("h", 0.3))
+            "lottie" -> register("elements", JSONObject().put("name", nm).put("lottie", fn).put("w", 0.4).put("h", 0.4))
+            else -> { File(d, fn).delete(); "error: kind must be sound, image or lottie" }
+        }
+    }
+
+    /** Downloads a pack (json or zip) from an https URL and installs it. */
+    fun installUrl(url: String): String {
+        if (!url.startsWith("https://")) return "error: only https:// links"
+        val tmp = File(Session.app.cacheDir, "pack_url.tmp"); tmp.delete()
+        return try {
+            val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
+            c.connectTimeout = 20000; c.readTimeout = 30000; c.instanceFollowRedirects = true
+            c.setRequestProperty("User-Agent", "ReelCode")
+            if (c.responseCode !in 200..299) return "error: http ${c.responseCode}"
+            var total = 0L
+            c.inputStream.use { i -> tmp.outputStream().use { o -> val buf = ByteArray(65536); while (true) { val r = i.read(buf); if (r < 0) break; total += r; if (total > 100_000_000L) throw RuntimeException("larger than 100 MB"); o.write(buf, 0, r) } } }
+            c.disconnect()
+            if (total < 10) return "error: empty download"
+            val nm = url.substringBefore('?').substringAfterLast('/').ifEmpty { "pack" }
+            install(tmp, nm)
+        } catch (e: Throwable) { "error: ${e.message}" } finally { tmp.delete() }
+    }
+
+    /** Writes a pack as a zip (pack.json + files) to the stream. */
+    fun exportPack(id: String, out: java.io.OutputStream): Boolean = try {
+        val d = File(dir(), id)
+        java.util.zip.ZipOutputStream(out).use { z -> for (f in (d.listFiles() ?: emptyArray())) if (f.isFile) { z.putNextEntry(java.util.zip.ZipEntry(f.name)); f.inputStream().use { it.copyTo(z) }; z.closeEntry() } }
+        true
+    } catch (_: Throwable) { false }
+
+    /** Renders an SVG element to a small bitmap for the browser; null for non-svg items. */
+    fun previewBitmap(e: JSONObject): android.graphics.Bitmap? = try {
+        val svg = e.optString("svg"); if (svg.isEmpty()) null else {
+            val f = File(Session.app.cacheDir, "pv.png")
+            Svg.render(svg.replace("{c1}", "#FFFFFF").replace("{c2}", "#FFD60A").replace("{w}", "256").replace("{h}", "256"), f, 256, 0)
+            android.graphics.BitmapFactory.decodeFile(f.path)
+        }
+    } catch (_: Throwable) { null }
 }
