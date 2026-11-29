@@ -361,6 +361,25 @@ class Timeline(val project: Project) {
 }
 
 object Media {
+    /** null = the image can be decoded; otherwise a short reason. Tries BitmapFactory, then ImageDecoder (API 28+). */
+    fun imageProblem(f: File): String? {
+        try {
+            val op = BitmapFactory.Options(); op.inJustDecodeBounds = true
+            BitmapFactory.decodeFile(f.absolutePath, op)
+            if (op.outWidth > 0 && op.outHeight > 0) {
+                // a truncated JPEG still reports its size: try a tiny real decode
+                val o2 = BitmapFactory.Options(); o2.inSampleSize = Math.max(1, Math.max(op.outWidth, op.outHeight) / 64)
+                if (BitmapFactory.decodeFile(f.absolutePath, o2) != null) return null
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                try { val bm = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(f)) { d, _, _ -> d.setTargetSampleSize(8) }; if (bm != null) return null } catch (_: Throwable) {}
+            }
+            val b = ByteArray(16); val n = f.inputStream().use { it.read(b) }
+            val h = String(b, 0, Math.max(0, n), Charsets.ISO_8859_1)
+            return if (h.contains("ftyp")) "HEIC/AVIF format this phone cannot decode" else if (h.startsWith("<")) "web page, not an image" else "corrupt, truncated or unsupported format"
+        } catch (e: Throwable) { return "${e.javaClass.simpleName}" }
+    }
+
     /** width/height already corrected for rotation. */
     fun info(f: File): JSONObject {
         val o = JSONObject()
@@ -397,7 +416,7 @@ object Media {
 private val CLIP_KEYS = listOf("src", "text", "start", "dur", "in", "srcDur", "hasAudio", "srcW", "srcH", "x", "y", "w", "h", "scale",
     "fit", "anim", "color", "bg", "size", "weight", "volume", "kind", "speed", "rot", "opacity",
     "kbz0", "kbz1", "kbx0", "kbx1", "kby0", "kby1", "trans", "transDur", "bright", "contrast", "sat",
-    "align", "stroke", "strokeColor", "kf", "filter", "role", "fadeIn", "fadeOut", "duck", "layer", "shape", "radius", "color2", "angle", "typing", "wordAnim", "font", "name", "hidden", "locked")
+    "align", "stroke", "strokeColor", "kf", "filter", "role", "fadeIn", "fadeOut", "duck", "layer", "shape", "radius", "color2", "angle", "typing", "wordAnim", "font", "name", "hidden", "locked", "blend", "keyColor", "keySim", "mask", "maskSoft", "maskR", "maskInv", "cropL", "cropT", "cropR", "cropB", "blur", "counter", "hl", "hlColor", "emphColor", "glow", "upper", "noShadow", "frames", "fps", "pattern", "loop", "reverse", "cap", "capSet", "keyColor")
 
 /** Pure size math: aspect "W:H" (or explicit width/height) + resolution = short side. Multiples of 16, short side 240..1080. */
 fun canvasSize(aspect: String, w: Int, h: Int, res: Int, cur: Int): Pair<Int, Int>? {
@@ -439,7 +458,7 @@ fun sameClip(o: JSONObject, f: JSONObject): Boolean {
     return true
 }
 
-private val MUTATING = listOf("ripple_delete", "set_font", "add_track", "set_canvas", "add_clip", "update_clip", "delete_clip", "set_keyframes", "split_clip", "duplicate_clip")
+private val MUTATING = listOf("delete_by_cap", "copy_keyframes", "freeze_frame", "plan_scenes", "set_scene", "merge_scenes", "ripple_delete", "set_font", "add_track", "set_canvas", "add_clip", "update_clip", "delete_clip", "set_keyframes", "split_clip", "duplicate_clip")
 
 fun Timeline.tool(name: String, a: JSONObject): String {
     if (name in MUTATING) snapshot()
@@ -462,11 +481,12 @@ fun Timeline.tool(name: String, a: JSONObject): String {
         "add_clip" -> {
             val key = a.optString("track")
             val src = a.optString("src")
-            val kind = if (src.isNotEmpty()) (a.optString("kind").takeIf { it in listOf("image", "video", "audio") } ?: sniffKind(project.resolve(src), src))
+            val kind = if (src.isNotEmpty()) (a.optString("kind").takeIf { it in listOf("image", "video", "audio", "seq") } ?: sniffKind(project.resolve(src), src))
                 else if (a.optString("text").isNotEmpty()) "text" else (track(key)?.optString("type") ?: key)
             if (kind == "svg") return "error: $src is an SVG text file, not media. Use add_svg to place a graphic."
+            val trKind = if (kind == "seq") "image" else kind
             var tr = track(key)
-            if (tr == null || tr.optString("type") != kind) tr = firstTrackOfType(kind) ?: (if (kind in listOf("video", "image", "text", "audio")) addTrack(kind) else null)
+            if (tr == null || tr.optString("type") != trKind) tr = firstTrackOfType(trKind) ?: (if (trKind in listOf("video", "image", "text", "audio")) addTrack(trKind) else null)
             if (tr == null) return "error: unknown track '$key'"
             val f = JSONObject()
             for (k in CLIP_KEYS) if (a.has(k) && !a.isNull(k)) f.put(k, a.get(k))
@@ -474,6 +494,7 @@ fun Timeline.tool(name: String, a: JSONObject): String {
             if (kind == "text" && f.optString("text").isEmpty()) return "error: text clip needs text"
             if (kind == "text" && !f.has("font") && root.optString("font").isNotEmpty()) f.put("font", root.optString("font"))
             if (kind != "text" && f.optString("src").isEmpty()) return "error: $kind clip needs src"
+            if (kind == "image") { val ff = project.resolve(f.optString("src")); if (ff == null || !ff.exists()) return "error: image file not found: ${f.optString("src")}"; Media.imageProblem(ff)?.let { return "error: image ${f.optString("src")} is invalid ($it). Not added. Choose another image (search_media again or a different URL)." } }
             if (f.has("start")) {
                 // accidental duplicate = same track, same media/text AND same position, size, start and length. Intentional layering passes (different position/size/effect, or dup_ok=true).
                 if (!a.optBoolean("dup_ok", false)) for (j in 0 until tr.getJSONArray("clips").length()) {
@@ -508,7 +529,7 @@ fun Timeline.tool(name: String, a: JSONObject): String {
         "set_keyframes" -> {
             val p = findClip(a.optString("clip")) ?: return "error: clip not found"
             val prop = a.optString("prop")
-            if (prop !in listOf("x", "y", "scale", "rot", "opacity")) return "error: prop must be x, y, scale, rot or opacity"
+            if (prop !in listOf("x", "y", "scale", "rot", "opacity", "volume", "blur", "bright", "contrast", "sat", "cropL", "cropR", "cropT", "cropB", "speed")) return "error: prop must be x, y, scale, rot, opacity, volume, blur, bright, contrast, sat, cropL, cropR, cropT, cropB or speed"
             val keys = a.optJSONArray("keys") ?: return "error: keys missing"
             val list = ArrayList<JSONObject>()
             for (i in 0 until keys.length()) {
@@ -523,6 +544,60 @@ fun Timeline.tool(name: String, a: JSONObject): String {
             save()
             "ok: ${list.size} keyframes on $prop of ${a.optString("clip")} (t = seconds from the clip start)"
         }
+        "delete_by_cap" -> {
+            var n = 0; val ts = tracks()
+            for (i in 0 until ts.length()) { val cs = ts.getJSONObject(i).getJSONArray("clips"); val keep = JSONArray()
+                for (j in 0 until cs.length()) { val c = cs.getJSONObject(j); if (c.optString("cap") == a.optString("cap") && !c.optBoolean("locked", false)) n++ else keep.put(c) }
+                ts.getJSONObject(i).put("clips", keep) }
+            save(); "ok: removed $n caption clips"
+        }
+        "copy_keyframes" -> {
+            val from = findClip(a.optString("from")) ?: return "error: source clip not found"
+            val to = findClip(a.optString("to")) ?: return "error: target clip not found"
+            val skf = from.second.optJSONObject("kf") ?: return "error: source clip has no keyframes"
+            val props = a.optJSONArray("props")?.let { arr -> (0 until arr.length()).map { arr.optString(it) } } ?: skf.keys().asSequence().toList()
+            val off = a.optDouble("offset", 0.0)
+            val tkf = to.second.optJSONObject("kf") ?: JSONObject()
+            var n = 0
+            for (pr in props) { val arr = skf.optJSONArray(pr) ?: continue
+                val out = JSONArray(); for (i in 0 until arr.length()) { val k = JSONObject(arr.getJSONObject(i).toString()); k.put("t", Math.max(0.0, k.optDouble("t") + off)); out.put(k) }
+                tkf.put(pr, out); n++ }
+            to.second.put("kf", tkf); save()
+            "ok: copied keyframes for $n properties"
+        }
+        "clip_info" -> {
+            val p = findClip(a.optString("id")) ?: return "error: clip not found"
+            JSONObject(p.second.toString()).put("trackType", p.first.optString("type")).toString()
+        }
+        "freeze_frame" -> {
+            val p = findClip(a.optString("id")) ?: return "error: clip not found"
+            val c = p.second
+            if (clipKind(p.first, c) != "video") return "error: freeze_frame needs a video clip"
+            val at = if (a.has("at")) a.optDouble("at") else c.optDouble("start", 0.0)
+            val dur = Math.max(0.3, a.optDouble("dur", 2.0))
+            val rel = (at - c.optDouble("start", 0.0)).coerceIn(0.0, Math.max(0.0, c.optDouble("dur", 1.0) - 0.04))
+            val srcT = c.optDouble("in", 0.0) + rel * c.optDouble("speed", 1.0)
+            val f = project.resolve(c.optString("src")) ?: return "error: bad src"
+            val r = android.media.MediaMetadataRetriever()
+            val bmp = try { r.setDataSource(f.absolutePath); r.getFrameAtTime((srcT * 1_000_000).toLong(), android.media.MediaMetadataRetriever.OPTION_CLOSEST) } finally { try { r.release() } catch (_: Throwable) {} }
+                ?: return "error: could not read that frame"
+            val rel2 = "assets/freeze_${(System.currentTimeMillis() % 1000000)}.jpg"
+            val out = project.resolve(rel2) ?: return "error: bad path"
+            out.parentFile?.mkdirs(); out.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, it) }
+            val nf = JSONObject().put("src", rel2).put("kind", "image").put("start", at).put("dur", dur).put("fit", c.optString("fit", "cover"))
+            for (k in listOf("x", "y", "w", "h", "scale", "rot", "filter", "bright", "contrast", "sat")) if (c.has(k)) nf.put(k, c.get(k))
+            nf.put("srcW", bmp.width).put("srcH", bmp.height)
+            val imgTrack = firstTrackOfType("image") ?: addTrack("image")
+            val nc = addClip(imgTrack.optString("id"), nf) ?: return "error: add failed"
+            // push the rest of the video later so the freeze holds, when asked (default true)
+            if (a.optBoolean("ripple", true)) {
+                val sp = split(c.optString("id"), at)
+                val cs = p.first.getJSONArray("clips")
+                for (j in 0 until cs.length()) { val o = cs.getJSONObject(j); if (o.optString("id") != c.optString("id") && o.optDouble("start", 0.0) >= at - 0.001 && (sp == null || true)) o.put("start", o.optDouble("start", 0.0) + dur) }
+            }
+            save()
+            "ok: frozen frame ${nc.optString("id")} at ${"%.2f".format(at)}s for ${"%.1f".format(dur)}s" + (if (a.optBoolean("ripple", true)) "; the rest of the video moved ${"%.1f".format(dur)}s later" else "")
+        }
         "split_clip" -> {
             val id = split(a.optString("id"), a.optDouble("at", -1.0)) ?: return "error: cannot split there (at must be inside the clip, absolute timeline seconds)"
             "ok: new clip $id"
@@ -534,6 +609,34 @@ fun Timeline.tool(name: String, a: JSONObject): String {
             n.put("start", if (a.has("start")) a.optDouble("start") else p.second.optDouble("start") + p.second.optDouble("dur"))
             p.first.getJSONArray("clips").put(n); save()
             "ok: clip ${n.optString("id")}"
+        }
+        "plan_scenes" -> {
+            val sc = a.optJSONArray("scenes") ?: return "error: scenes array required"
+            val out = JSONArray(); var t0 = 0.0
+            for (i in 0 until sc.length()) { val s = sc.getJSONObject(i); val d = Math.max(0.5, s.optDouble("dur", 4.0))
+                out.put(JSONObject().put("id", "s${i + 1}").put("name", s.optString("name", "scene ${i + 1}")).put("goal", s.optString("goal")).put("start", t0).put("dur", d).put("status", "planned")); t0 += d }
+            root.put("scenes", out); save()
+            "ok: ${out.length()} scenes planned, total ${"%.1f".format(t0)}s: " + (0 until out.length()).joinToString("; ") { val s = out.getJSONObject(it); "${s.getString("id")} '${s.getString("name")}' start ${"%.1f".format(s.getDouble("start"))} dur ${"%.1f".format(s.getDouble("dur"))}" } + ". Build s1 only, verify it, then continue."
+        }
+        "set_scene" -> {
+            val sc = root.optJSONArray("scenes") ?: return "error: no scene plan, call plan_scenes first"
+            val st = a.optString("status")
+            if (st !in listOf("building", "built", "verified")) return "error: status must be building, built or verified"
+            for (i in 0 until sc.length()) { val s = sc.getJSONObject(i); if (s.optString("id") == a.optString("id")) {
+                if (st == "verified" && s.optString("status") == "planned") return "error: scene ${s.optString("id")} was never built; build it first"
+                s.put("status", st); if (a.has("note")) s.put("note", a.optString("note")); save()
+                val left = (0 until sc.length()).map { sc.getJSONObject(it) }.filter { it.optString("status") != "verified" && it.optString("status") != "merged" }
+                return "ok: ${s.optString("id")} is $st. " + (if (left.isEmpty()) "All scenes verified: call merge_scenes." else "Next: ${left.first().optString("id")} (${left.first().optString("name")}) starts at ${"%.1f".format(left.first().optDouble("start"))}s.")
+            } }
+            "error: unknown scene id"
+        }
+        "merge_scenes" -> {
+            val sc = root.optJSONArray("scenes") ?: return "error: no scene plan"
+            val bad = (0 until sc.length()).map { sc.getJSONObject(it) }.filter { it.optString("status") != "verified" && it.optString("status") != "merged" }
+            if (bad.isNotEmpty()) return "error: not verified yet: " + bad.joinToString(", ") { it.optString("id") + "(" + it.optString("status") + ")" }
+            var end = 0.0; for (i in 0 until sc.length()) { val s = sc.getJSONObject(i); s.put("status", "merged"); end = Math.max(end, s.optDouble("start") + s.optDouble("dur")) }
+            save()
+            "ok: ${sc.length()} scenes merged. planned end ${"%.1f".format(end)}s, timeline ${"%.1f".format(duration())}s" + (if (Math.abs(end - duration()) > 1.0) " (MISMATCH over 1s: check for gaps or overruns)" else "") + "\n" + check()
         }
         "set_font" -> {
             val nm = a.optString("name")
