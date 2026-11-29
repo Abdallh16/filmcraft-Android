@@ -43,6 +43,36 @@ class Prefs(ctx: Context) {
     var model: String
         get() = p.getString("model", "") ?: ""
         set(v) { p.edit().putString("model", v.trim()).apply() }
+    fun keyOf(name: String): String = p.getString("mk_$name", "") ?: ""
+    fun setKey(name: String, v: String) { p.edit().putString("mk_$name", v.trim()).apply() }
+    var ctxOverride: Int
+        get() = p.getInt("ctx_ov", 0)
+        set(v) { p.edit().putInt("ctx_ov", v).apply() }
+    var outOverride: Int
+        get() = p.getInt("out_ov", 0)
+        set(v) { p.edit().putInt("out_ov", v).apply() }
+    /** Thinking: "" or auto = provider default, off, low, high. */
+    var effort: String
+        get() = p.getString("effort", "low") ?: "low"
+        set(v) { p.edit().putString("effort", v.trim().lowercase()).apply() }
+    fun learned(model: String): ModelLimits.L? {
+        val v = p.getString("lim_$model", null) ?: return null
+        val a = v.split(",")
+        return ModelLimits.L(a.getOrNull(0)?.toIntOrNull() ?: 0, a.getOrNull(1)?.toIntOrNull() ?: 0)
+    }
+    fun learn(model: String, ctx: Int, out: Int) {
+        val old = learned(model)
+        p.edit().putString("lim_$model", "${if (ctx > 0) ctx else old?.ctx ?: 0},${if (out > 0) out else old?.out ?: 0}").apply()
+    }
+    fun thinkIdx(model: String, mode: String) = p.getInt("tv_${model}_$mode", 0)
+    fun setThinkIdx(model: String, mode: String, v: Int) { p.edit().putInt("tv_${model}_$mode", v).apply() }
+    fun limits(model: String): ModelLimits.L {
+        val lr = learned(model); val kn = ModelLimits.known(model)
+        var ctx = if (ctxOverride > 0) ctxOverride else if ((lr?.ctx ?: 0) > 0) lr!!.ctx else kn?.ctx ?: ModelLimits.DEF_CTX
+        var out = if (outOverride > 0) outOverride else if ((lr?.out ?: 0) > 0) lr!!.out else kn?.out ?: ModelLimits.DEF_OUT
+        out = Math.min(out, ctx / 2)
+        return ModelLimits.L(ctx, out)
+    }
 }
 
 class Project(ctx: Context) {
