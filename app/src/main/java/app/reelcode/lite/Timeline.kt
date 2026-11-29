@@ -279,6 +279,11 @@ class Timeline(val project: Project) {
             val tr = a.getJSONObject(i)
             val cs = tr.getJSONArray("clips")
             val texts = ArrayList<JSONObject>()
+            for (j in 0 until cs.length()) for (q in j + 1 until cs.length()) {
+                val p1 = cs.getJSONObject(j); val p2 = cs.getJSONObject(q)
+                val g = JSONObject(p2.toString()); g.remove("id")
+                if (sameClip(p1, g)) w.add("possible accidental duplicate: ${p1.optString("id")} and ${p2.optString("id")} are identical (same content, position, size and time). Delete one unless it is intentional layering")
+            }
             for (j in 0 until cs.length()) {
                 val c = cs.getJSONObject(j)
                 val kind = clipKind(tr, c)
@@ -381,6 +386,19 @@ fun canvasSize(aspect: String, w: Int, h: Int, res: Int, cur: Int): Pair<Int, In
     return if (ratio >= 1) r16(short * ratio) to r16(short.toDouble()) else r16(short.toDouble()) to r16(short / ratio)
 }
 
+/** True when every property given for the new clip equals the existing clip's (numbers within 0.02), so adding it would stack an identical copy. */
+fun sameClip(o: JSONObject, f: JSONObject): Boolean {
+    val keys = ArrayList<String>(); val it = f.keys(); while (it.hasNext()) keys.add(it.next())
+    for (k in keys) {
+        if (k == "id") continue
+        val a = f.opt(k); val b = o.opt(k)
+        if (a is Number && b is Number) { if (Math.abs(a.toDouble() - b.toDouble()) > 0.02) return false }
+        else if (a.toString() != (b?.toString() ?: "")) return false
+    }
+    // defaults the new clip leaves out must also match the existing clip's defaults for it to be the same
+    return true
+}
+
 private val MUTATING = listOf("add_track", "set_canvas", "add_clip", "update_clip", "delete_clip", "set_keyframes", "split_clip", "duplicate_clip")
 
 fun Timeline.tool(name: String, a: JSONObject): String {
@@ -416,15 +434,11 @@ fun Timeline.tool(name: String, a: JSONObject): String {
             if (kind == "text" && f.optString("text").isEmpty()) return "error: text clip needs text"
             if (kind != "text" && f.optString("src").isEmpty()) return "error: $kind clip needs src"
             if (f.has("start")) {
-                // idempotent: the same media or text at the same start already exists
-                for (i in 0 until tracks().length()) {
-                    val cs = tracks().getJSONObject(i).getJSONArray("clips")
-                    for (j in 0 until cs.length()) {
-                        val o = cs.getJSONObject(j)
-                        if (clipKind(tracks().getJSONObject(i), o) == kind && o.optString("src") == f.optString("src") &&
-                            o.optString("text") == f.optString("text") && Math.abs(o.optDouble("start") - f.optDouble("start")) < 0.02)
-                            return "ok: clip ${o.optString("id")} already exists with these values, nothing added"
-                    }
+                // accidental duplicate = same track, same media/text AND same position, size, start and length. Intentional layering passes (different position/size/effect, or dup_ok=true).
+                if (!a.optBoolean("dup_ok", false)) for (j in 0 until tr.getJSONArray("clips").length()) {
+                    val o = tr.getJSONArray("clips").getJSONObject(j)
+                    if (sameClip(o, f))
+                        return "ok: NOT added. Clip ${o.optString("id")} on this track already has identical content, position, size and timing (looks like an accidental duplicate). To change it use update_clip. If you really want a second identical layer (glow, shadow, echo, loop), call add_clip again with dup_ok=true or change its position, size, opacity or timing."
                 }
             } else {
                 var end = 0.0
