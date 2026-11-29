@@ -66,6 +66,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     private lateinit var tabChat: TextView
     private lateinit var tabTimeline: TextView
     private lateinit var undoBtn: TextView
+    private lateinit var redoBtn: TextView
     private lateinit var exportBtn: TextView
 
     private var curT = 0.0
@@ -155,8 +156,10 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         title.text = "ReelCode"; title.textSize = 19f; title.setTypeface(null, Typeface.BOLD)
         title.setSingleLine(true); title.setTextColor(0xFF111827.toInt())
         bar.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        undoBtn = chip("↶ Undo") { doUndo() }
+        undoBtn = chip("↶") { doUndo() }
         bar.addView(undoBtn)
+        redoBtn = chip("↷") { doRedo() }
+        bar.addView(redoBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).also { it.leftMargin = dp(6) })
         lateinit var more: TextView
         more = chip("⋯") { showMenu(more) }
         bar.addView(more, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).also { it.leftMargin = dp(6) })
@@ -257,6 +260,14 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         input.maxLines = 4
         input.textSize = 15f
         row.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val attach = chip("📎") {}
+        attach.setOnClickListener {
+            val pm = PopupMenu(this, attach)
+            pm.menu.add(0, 1, 0, "Image"); pm.menu.add(0, 2, 1, "Video"); pm.menu.add(0, 3, 2, "Audio / music")
+            pm.setOnMenuItemClickListener { pick(when (it.itemId) { 1 -> "image"; 2 -> "video"; else -> "audio" }); true }
+            pm.show()
+        }
+        row.addView(attach, 0, LinearLayout.LayoutParams(-2, -2).also { it.rightMargin = dp(6) })
         sendBtn = chip("Send", ACCENT, Color.WHITE) { if (Session.busy) stopTurn() else onSend(null) }
         row.addView(sendBtn, LinearLayout.LayoutParams(-2, -2).also { it.leftMargin = dp(6) })
         inputRow = row
@@ -283,14 +294,16 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         m.menu.add(0, 3, 2, "Clear chat")
         m.menu.add(0, 4, 3, "New project")
         m.menu.add(0, 5, 4, "Debug log")
+        m.menu.add(0, 6, 1, "Skills")
         m.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> showSettings()
                 2 -> canvasDialog()
+                6 -> showSkills()
                 3 -> { resetTurn(); agent.clear(); chatList.removeAllViews() }
                 5 -> showDebug()
                 4 -> AlertDialog.Builder(this).setTitle("New project?").setMessage("Clears the timeline (Undo can bring it back).")
-                    .setPositiveButton("Clear") { _, _ -> resetTurn(); tl.reset(); refreshAll() }.setNegativeButton("Cancel", null).show()
+                    .setPositiveButton("Clear") { _, _ -> resetTurn(); agent.clearPlan(); tl.reset(); refreshAll() }.setNegativeButton("Cancel", null).show()
             }
             true
         }
@@ -308,12 +321,45 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     }
 
     private fun canvasDialog() {
-        val items = arrayOf("9:16 vertical (720x1280)", "16:9 horizontal (1280x720)", "1:1 square (720x720)", "4:5 portrait (720x900)")
-        AlertDialog.Builder(this).setTitle("Canvas").setItems(items) { _, i ->
+        val ratios = arrayOf("9:16", "16:9", "1:1", "4:5", "3:4", "4:3", "21:9", "Custom…")
+        val ress = arrayOf("360 (light)", "480", "720 (default)", "1080 (heavy on this phone)")
+        val resVals = intArrayOf(360, 480, 720, 1080)
+        var ri = 0; var si = 2
+        val box = LinearLayout(this); box.orientation = LinearLayout.VERTICAL; box.setPadding(dp(16), dp(8), dp(16), dp(0))
+        val t1 = TextView(this); t1.text = "Aspect ratio"; box.addView(t1)
+        val sp1 = android.widget.Spinner(this); sp1.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, ratios); box.addView(sp1)
+        val custom = EditText(this); custom.hint = "W:H, e.g. 5:7"; custom.visibility = View.GONE; box.addView(custom)
+        val t2 = TextView(this); t2.text = "Resolution (short side, px)"; box.addView(t2)
+        val sp2 = android.widget.Spinner(this); sp2.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, ress); sp2.setSelection(2); box.addView(sp2)
+        val info = TextView(this); info.setPadding(0, dp(8), 0, 0); box.addView(info)
+        fun cur(): Pair<Int, Int>? {
+            val asp = if (sp1.selectedItemPosition == ratios.size - 1) custom.text.toString() else ratios[sp1.selectedItemPosition]
+            return canvasSize(asp, 0, 0, resVals[sp2.selectedItemPosition], 720)
+        }
+        fun upd() { val c = cur(); info.text = if (c == null) "Invalid ratio" else "Output size: ${c.first} x ${c.second}" }
+        sp1.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) { custom.visibility = if (pos == ratios.size - 1) View.VISIBLE else View.GONE; upd() }
+            override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+        }
+        sp2.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: android.widget.AdapterView<*>?, v: View?, pos: Int, id: Long) { upd() }
+            override fun onNothingSelected(p: android.widget.AdapterView<*>?) {}
+        }
+        custom.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(s: android.text.Editable?) { upd() }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        upd()
+        AlertDialog.Builder(this).setTitle("Canvas").setView(box).setPositiveButton("Apply") { _, _ ->
+            val c = cur()
+            if (c == null) { Toast.makeText(this, "Invalid ratio", Toast.LENGTH_SHORT).show(); return@setPositiveButton }
             tl.snapshot()
-            when (i) { 0 -> tl.setCanvas(720, 1280); 1 -> tl.setCanvas(1280, 720); 2 -> tl.setCanvas(720, 720); else -> tl.setCanvas(720, 900) }
+            tl.scaleTextForCanvas(Math.min(tl.width, tl.height), Math.min(c.first, c.second))
+            tl.setCanvas(c.first, c.second)
             refreshAll()
-        }.show()
+            addBubble("tool", "Canvas is now ${c.first}x${c.second}")
+        }.setNegativeButton("Cancel", null).show()
     }
 
     private fun addBubble(role: String, text: String): TextView {
@@ -376,6 +422,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         timelineView.requestLayout()
         timelineView.invalidate()
         undoBtn.alpha = if (tl.canUndo()) 1f else 0.4f
+        redoBtn.alpha = if (tl.canRedo()) 1f else 0.4f
     }
 
     private fun refreshTime() {
@@ -428,6 +475,11 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     private fun doUndo() {
         stopPlayback()
         if (tl.undo()) { timelineView.selClip = null; refreshAll() } else Toast.makeText(this, "Nothing to undo", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun doRedo() {
+        stopPlayback()
+        if (tl.redo()) { timelineView.selClip = null; refreshAll() } else Toast.makeText(this, "Nothing to redo", Toast.LENGTH_SHORT).show()
     }
 
     private fun trackTypeMenu() {
@@ -537,7 +589,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         if (type == "text") { field("text", "Text", true); field("size", "Size (px)"); field("color", "Color (#rrggbb)"); field("bg", "Background (#aarrggbb, optional)"); field("stroke", "Outline width (px)"); field("strokeColor", "Outline color"); field("align", "Align: left, center, right"); field("y", "Vertical position 0-1") }
         if (type == "image") { field("fit", "Fit: cover (crop) or contain"); field("kbz0", "Ken-burns zoom start (1 = none)"); field("kbz1", "Ken-burns zoom end (e.g. 1.2)"); field("kbx0", "Pan x start (-0.1..0.1)"); field("kbx1", "Pan x end"); field("kby0", "Pan y start"); field("kby1", "Pan y end") }
         if (type == "video") { field("in", "Trim: start inside the file (s)"); field("speed", "Speed 0.25-4"); field("volume", "Volume 0-1"); field("fit", "Fit: cover or contain") }
-        if (type == "audio") { field("in", "Start inside the file (s)"); field("volume", "Volume 0-1") }
+        if (type == "audio") { field("in", "Start inside the file (s)"); field("volume", "Volume 0-2 (1 = normal)"); field("fadeIn", "Fade in (s)"); field("fadeOut", "Fade out (s)"); field("role", "Role: music, voice or sfx"); field("duck", "Music ducking under speech: level 0-1 (0 = off, 0.25 = quiet)") }
         field("rot", "Rotation (degrees)"); field("opacity", "Opacity 0-1")
         field("anim", "Animation: none, fade, zoom, slide-up, slide-left, pop")
         field("trans", "Transition in: none, fade, slide-left, slide-right, slide-up, slide-down, zoom-in, zoom-out, wipe-right, wipe-left, wipe-down, wipe-up, circle"); field("transDur", "Transition seconds")
@@ -549,7 +601,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             for ((k, e) in fields) {
                 val v = e.text.toString().trim()
                 if (v.isEmpty()) { if (k == "bg") c.remove("bg"); continue }
-                val numeric = k in listOf("size", "y", "volume", "start", "dur", "in", "speed", "kbz0", "kbz1", "kbx0", "kbx1", "kby0", "kby1", "rot", "opacity", "transDur", "bright", "contrast", "sat", "stroke")
+                val numeric = k in listOf("size", "y", "volume", "start", "dur", "in", "speed", "kbz0", "kbz1", "kbx0", "kbx1", "kby0", "kby1", "rot", "opacity", "transDur", "bright", "contrast", "sat", "stroke", "fadeIn", "fadeOut", "duck")
                 if (numeric) { val d = v.toDoubleOrNull(); if (d != null) c.put(k, d) } else c.put(k, v)
             }
             if (c.optDouble("dur", 0.0) < 0.2) c.put("dur", 0.2)
@@ -570,6 +622,17 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 8 && resultCode == RESULT_OK && data?.data != null) {
+            try {
+                val u = data.data!!
+                var nm = "Imported skill"
+                contentResolver.query(u, null, null, null, null)?.use { c -> val ix = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (c.moveToFirst() && ix >= 0) nm = (c.getString(ix) ?: nm).substringBeforeLast('.') }
+                val txt = contentResolver.openInputStream(u)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+                if (txt.isBlank()) Toast.makeText(this, "File is empty", Toast.LENGTH_LONG).show()
+                else { Skills.upsert(this, null, nm, txt.take(20000)); Toast.makeText(this, "Skill imported: $nm", Toast.LENGTH_LONG).show(); showSkills() }
+            } catch (e: Throwable) { Toast.makeText(this, "Import failed: ${e.message}", Toast.LENGTH_LONG).show() }
+            return
+        }
         if (requestCode != 7 || resultCode != RESULT_OK || data == null) return
         val kind = pickKind
         val uris = ArrayList<Uri>()
@@ -688,13 +751,20 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         val w = addBubble("tool", Session.status)
         waiting = w
         val ag = agent
-        // watchdog: a turn can never run (or stay silent) longer than 12 minutes
-        Session.main.postDelayed({
+        // watchdog: progress based. A turn is stopped only when nothing (no model tokens, no tool step) happened for 12 minutes, or after 3 hours in total.
+        val t0 = System.currentTimeMillis()
+        ag.lastBeat = t0
+        lateinit var dog: Runnable
+        dog = Runnable {
             if (Session.gen == gen && Session.busy) {
-                ag.cancel()
-                finishTurn(gen, text, sentAdded, null, java.io.IOException("the turn took longer than 12 minutes and was stopped"))
+                val now = System.currentTimeMillis()
+                if (now - ag.lastBeat > 12 * 60 * 1000L || now - t0 > 3 * 60 * 60 * 1000L) {
+                    ag.cancel()
+                    finishTurn(gen, text, sentAdded, null, java.io.IOException("the turn took longer than expected with no progress and was stopped. Press Retry to continue."))
+                } else Session.main.postDelayed(dog, 30_000L)
             }
-        }, 12 * 60 * 1000L)
+        }
+        Session.main.postDelayed(dog, 30_000L)
         Thread {
             var reply: String? = null
             var err: Throwable? = null
@@ -784,27 +854,6 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         startExport("reel_" + (System.currentTimeMillis() / 1000)) { }
     }
 
-    private fun pickAudioSpec(): AudioSpec? {
-        val tracks = tl.tracks()
-        var fallback: AudioSpec? = null
-        for (type in listOf("audio", "video")) {
-            for (i in 0 until tracks.length()) {
-                val tr = tracks.getJSONObject(i)
-                if (tr.optString("type") != type || tr.optBoolean("muted", false)) continue
-                val cs = tr.getJSONArray("clips")
-                for (j in 0 until cs.length()) {
-                    val c = cs.getJSONObject(j)
-                    if (clipKind(tr, c) == "image" || c.optDouble("speed", 1.0) != 1.0) continue
-                    val f = project.resolve(c.optString("src")) ?: continue
-                    if (!f.exists()) continue
-                    if (type == "video" && !c.optBoolean("hasAudio", false)) continue
-                    return AudioSpec(f, (c.optDouble("in", 0.0) * 1_000_000).toLong(), (c.optDouble("start", 0.0) * 1_000_000).toLong(), (c.optDouble("dur", 0.0) * 1_000_000).toLong())
-                }
-            }
-        }
-        return fallback
-    }
-
     private fun startExport(rawName: String, finish: (String) -> Unit) {
         if (Session.exporting) { finish("error: already exporting"); return }
         if (tl.duration() <= 0.0) { finish("error: timeline is empty"); addBubble("error", "Timeline is empty."); return }
@@ -815,7 +864,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         val name = rawName.replace(Regex("[^A-Za-z0-9_-]"), "_").ifEmpty { "reel" }
         val tmp = File(project.outDir, "$name.mp4")
         val snap = JSONObject(tl.root.toString())
-        val spec = pickAudioSpec()
+        val spec: AudioSpec? = null
         val progLine = addBubble("tool", "Exporting 0%")
         Notif.begin(Session.app, "Exporting video 0%")
         DebugLog.log("export start ${snap.optInt("width")}x${snap.optInt("height")} dur=${tl.duration()}")
@@ -906,6 +955,55 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     }
 
     // ---------------------------------------------------------------- settings
+    private fun showSkills() {
+        val col = LinearLayout(this); col.orientation = LinearLayout.VERTICAL; col.setPadding(dp(12), dp(8), dp(12), dp(8))
+        val note = TextView(this); note.textSize = 12f
+        note.text = "Skills are instructions the agent follows. Switch each on or off. Tap a name to read or edit it. More active skills use more of the model's context."
+        col.addView(note)
+        lateinit var dlg: AlertDialog
+        fun rebuild() {
+            while (col.childCount > 1) col.removeViewAt(1)
+            for (s in Skills.all(this)) {
+                val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
+                val cb = android.widget.CheckBox(this); cb.isChecked = s.enabled
+                cb.setOnCheckedChangeListener { _, on -> Skills.setEnabled(this, s, on) }
+                row.addView(cb)
+                val nm = TextView(this); nm.text = (if (s.builtin) "\u2605 " else "") + s.name; nm.textSize = 15f; nm.setTextColor(0xFF111827.toInt())
+                nm.setOnClickListener { skillEditor(s) { dlg.dismiss(); showSkills() } }
+                row.addView(nm, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                col.addView(row)
+            }
+        }
+        rebuild()
+        val sv = ScrollView(this); sv.addView(col)
+        dlg = AlertDialog.Builder(this).setTitle("Skills").setView(sv)
+            .setPositiveButton("Add") { _, _ -> skillEditor(null) { showSkills() } }
+            .setNeutralButton("Import file") { _, _ ->
+                val i = Intent(Intent.ACTION_GET_CONTENT); i.type = "*/*"; i.addCategory(Intent.CATEGORY_OPENABLE)
+                startActivityForResult(Intent.createChooser(i, "Import skill (.txt / .md)"), 8)
+            }
+            .setNegativeButton("Close", null).show()
+    }
+
+    private fun skillEditor(s: Skills.Skill?, after: () -> Unit) {
+        val col = LinearLayout(this); col.orientation = LinearLayout.VERTICAL; col.setPadding(dp(16), dp(8), dp(16), dp(8))
+        val name = EditText(this); name.hint = "Skill name"; name.setText(s?.name ?: ""); name.setSingleLine(true)
+        val text = EditText(this); text.hint = "Instructions the agent should follow"; text.setText(s?.text ?: ""); text.minLines = 8; text.gravity = Gravity.TOP
+        text.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        if (s?.builtin == true) { name.isEnabled = false; text.isEnabled = false }
+        col.addView(name); col.addView(text)
+        val sv = ScrollView(this); sv.addView(col)
+        val b = AlertDialog.Builder(this).setTitle(if (s == null) "New skill" else "Skill").setView(sv)
+        if (s?.builtin != true) {
+            b.setPositiveButton("Save") { _, _ ->
+                val n = name.text.toString().trim().ifEmpty { "Skill" }
+                Skills.upsert(this, s?.id, n, text.text.toString()); after()
+            }
+            if (s != null) b.setNeutralButton("Delete") { _, _ -> Skills.delete(this, s.id); after() }
+        }
+        b.setNegativeButton("Close") { _, _ -> after() }.show()
+    }
+
     private fun showSettings() {
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
@@ -922,6 +1020,18 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         val base = field("Base URL (OpenAI compatible)", prefs.baseUrl, false)
         val key = field("API key", prefs.apiKey, true)
         val model = field("Model", prefs.model, false)
+        val lim0 = prefs.limits(prefs.model)
+        val limInfo = TextView(this); limInfo.textSize = 11f
+        limInfo.text = "Detected for this model: context ${lim0.ctx} tokens, max output ${lim0.out} tokens (from provider data, a built-in table, or learned from errors)."
+        col.addView(limInfo)
+        val ctxOv = field("Context length override (0 = automatic)", if (prefs.ctxOverride > 0) prefs.ctxOverride.toString() else "0", false)
+        val outOv = field("Max output tokens override (0 = automatic)", if (prefs.outOverride > 0) prefs.outOverride.toString() else "0", false)
+        val eff = field("Thinking: off, low, high, or auto (provider default). Low or off is faster for building videos.", prefs.effort, false)
+        val sep = TextView(this); sep.text = "Free media sources (optional keys, typed here only). Openverse, Wikimedia and Iconify need no key."; sep.textSize = 12f; sep.setPadding(0, dp(12), 0, 0); col.addView(sep)
+        val kPexels = field("Pexels API key (photos + videos)", prefs.keyOf("pexels"), true)
+        val kPixabay = field("Pixabay API key (photos + videos)", prefs.keyOf("pixabay"), true)
+        val kUnsplash = field("Unsplash Access Key (photos)", prefs.keyOf("unsplash"), true)
+        val kFreesound = field("Freesound API key (sound effects + music)", prefs.keyOf("freesound"), true)
         val fetch = chip("Fetch models") {}
         fetch.setOnClickListener {
             prefs.baseUrl = base.text.toString(); prefs.apiKey = key.text.toString()
@@ -932,7 +1042,10 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                     runOnUiThread {
                         fetch.isEnabled = true
                         if (list.isEmpty()) { Toast.makeText(this, "No models returned", Toast.LENGTH_LONG).show(); return@runOnUiThread }
-                        AlertDialog.Builder(this).setTitle("${list.size} models").setItems(list.toTypedArray()) { _, which -> model.setText(list[which]) }.show()
+                        AlertDialog.Builder(this).setTitle("${list.size} models").setItems(list.toTypedArray()) { _, which ->
+                            model.setText(list[which])
+                            Http.lastMeta[list[which]]?.let { prefs.learn(list[which], it.ctx, it.out); Toast.makeText(this, "Limits from provider: context ${it.ctx}, output ${it.out}", Toast.LENGTH_LONG).show() }
+                        }.show()
                     }
                 } catch (e: Throwable) {
                     runOnUiThread { fetch.isEnabled = true; Toast.makeText(this, "Failed: ${e.message}", Toast.LENGTH_LONG).show() }
@@ -942,7 +1055,14 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         col.addView(fetch, LinearLayout.LayoutParams(-2, -2).also { it.topMargin = dp(8) })
         val sv = ScrollView(this); sv.addView(col)
         AlertDialog.Builder(this).setTitle("AI provider").setView(sv)
-            .setPositiveButton("Save") { _, _ -> prefs.baseUrl = base.text.toString(); prefs.apiKey = key.text.toString(); prefs.model = model.text.toString() }
+            .setPositiveButton("Save") { _, _ ->
+                prefs.baseUrl = base.text.toString(); prefs.apiKey = key.text.toString(); prefs.model = model.text.toString()
+                prefs.ctxOverride = ctxOv.text.toString().trim().toIntOrNull() ?: 0
+                prefs.outOverride = outOv.text.toString().trim().toIntOrNull() ?: 0
+                prefs.effort = eff.text.toString()
+                prefs.setKey("pexels", kPexels.text.toString()); prefs.setKey("pixabay", kPixabay.text.toString())
+                prefs.setKey("unsplash", kUnsplash.text.toString()); prefs.setKey("freesound", kFreesound.text.toString())
+            }
             .setNegativeButton("Cancel", null).show()
     }
 }
