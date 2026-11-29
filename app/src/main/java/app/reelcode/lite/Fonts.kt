@@ -29,8 +29,14 @@ object Fonts {
     )
     private val cache = HashMap<String, Typeface?>()
 
-    fun names(): List<String> = list.map { it.name }
-    fun find(name: String): F? { val n = name.trim().lowercase(); if (n.isEmpty()) return null; return list.firstOrNull { it.name.lowercase() == n } ?: list.firstOrNull { it.name.lowercase().startsWith(n) || n.startsWith(it.name.lowercase()) } }
+    /** Fonts the user attached (any .ttf/.otf in the project assets folder); the font name is the file name without extension. */
+    private fun custom(): List<F> = try {
+        java.io.File(Session.app.filesDir, "project/assets").listFiles { f -> f.isFile && (f.name.lowercase().endsWith(".ttf") || f.name.lowercase().endsWith(".otf")) }
+            ?.map { F(it.nameWithoutExtension, "custom:" + it.absolutePath, null, false, "attached by the user") } ?: emptyList()
+    } catch (_: Throwable) { emptyList() }
+    private fun all(): List<F> = list + custom()
+    fun names(): List<String> = all().map { it.name }
+    fun find(name: String): F? { val n = name.trim().lowercase(); if (n.isEmpty()) return null; val al = all(); return al.firstOrNull { it.name.lowercase() == n } ?: al.firstOrNull { it.name.lowercase().startsWith(n) || n.startsWith(it.name.lowercase()) } }
 
     /** Typeface for a font name, or null for the system default. Never throws. */
     @Synchronized fun get(name: String, bold: Boolean): Typeface? {
@@ -40,6 +46,7 @@ object Fonts {
         var tf: Typeface? = null
         try {
             val am = Session.app.assets
+            if (f.file.startsWith("custom:")) { tf = Typeface.createFromFile(f.file.removePrefix("custom:")); if (bold && tf != null) tf = Typeface.create(tf, Typeface.BOLD) } else
             if (f.variable && Build.VERSION.SDK_INT >= 26) {
                 tf = Typeface.Builder(am, "fonts/" + f.file).setFontVariationSettings("'wght' " + (if (bold) 700 else 400)).build()
             } else {
@@ -51,5 +58,5 @@ object Fonts {
         return tf
     }
 
-    fun describe(): String = list.joinToString("; ") { it.name + " (" + it.note + ")" }
+    fun describe(): String = all().joinToString("; ") { it.name + " (" + it.note + ")" }
 }
