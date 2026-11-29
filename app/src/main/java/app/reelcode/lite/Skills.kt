@@ -38,7 +38,18 @@ object Skills {
 - Pick one palette per video in the plan: background, surface, accent, text, highlight (hex). Dark videos: background #0F172A or #111827, text #F8FAFC, accent one of #22D3EE #F59E0B #A78BFA #34D399 #F472B6. Light videos: background #F8FAFC, text #0F172A, accent #2563EB or #EA580C.
 - Contrast: text vs background at least 4.5:1. White text needs a dark background or a 45% black overlay shape. Never use pure #FF0000 on #0000FF style clashes.
 - Max 2 text sizes per scene plus an optional small label. Keep a consistent y for headlines across scenes (about 0.18 for top titles, 0.5 for centered statements, 0.8 for lower thirds).
-- Use rounded shapes (radius), soft shadows (a copy of the shape in black, opacity 0.25, offset 8 px), and consistent spacing. Leave empty space; a scene with 3 elements looks better than one with 9.""")
+- Use rounded shapes (radius), soft shadows (a copy of the shape in black, opacity 0.25, offset 8 px), and consistent spacing. Leave empty space; a scene with 3 elements looks better than one with 9."""),
+        Triple("b_code", "Code-driven video (programmatic scenes)",
+            """PROGRAMMATIC VIDEO (the ideas behind Remotion, MoviePy and Manim, written for this app; no third-party text is included):
+- Think in data plus templates: one scene = a function of (data, style, seed). Generate scenes from lists instead of hand-placing every clip: add_chart for numbers, add_counter for a single big figure, add_progress for goals, add_steps for processes, add_code_typing for code or terminal looks, add_map for places, add_lottie for ready animations.
+- Time is the only variable: give every element start and dur in seconds and stagger entrances by 0.2-0.4 s. Use keyframes (set_keyframes) with easings for custom motion, copy_keyframes to reuse a motion on another clip.
+- Layers: background art (add_background_art) at the bottom, content in the middle, captions on top. Use mask, blend and chroma key for compositing; speed ramps (keyframe speed) for emphasis; freeze_frame to hold a moment.
+- Verify like a renderer: after each scene call check_timeline, then inspect_frames at the scene middle and end. Fix before moving on.
+- Long videos: plan_style, plan_scenes, then delegate scene_builder sub-agents (2 at a time) and finish with a qa_reviewer."""),
+        Triple("b_captions", "Caption styles",
+            """CAPTIONS: use add_captions with a style preset. hormozi = 2 big words, yellow current word. tiktok = 4 words, cyan current word. word-pop = one huge word at a time. karaoke = boxed line with highlighted current word. minimal = small lower line. boxed, neon, gradient, outline, retro, typewriter, kinetic, highlight (*word* markup in text gets emphColor). Pick the style that matches the video mood, keep 1-5 words per group for fast videos, a full line for calm ones. For Arabic the app centres text and uses Cairo. Change look later with restyle_captions (id from add_captions)."""),
+        Triple("b_multi", "Working with sub-agents",
+            """MULTI-AGENT: delegate(tasks) runs sub-agents with roles planner, scene_builder, qa_reviewer, asset_finder, graphics, audio. Brief each one completely (time range, style from plan_style, texts, exact assets) because it cannot see this chat. Never give two builders overlapping time ranges. Run asset_finder and audio alongside builders. Read each summary, then run qa_reviewer on the whole timeline. A sub-agent that failed shows status failed: redo that task only.""")
     )
 
     private fun file(ctx: Context) = File(ctx.filesDir, "skills.json")
