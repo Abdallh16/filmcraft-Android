@@ -65,13 +65,13 @@ class AudioPreview(private val projectDir: File, private val handler: Handler) {
         for (i in 0 until tracks.length()) {
             val tr = tracks.getJSONObject(i)
             val type = tr.optString("type")
-            if (tr.optBoolean("muted", false) || (type != "audio" && type != "video")) continue
+            if (tr.optBoolean("muted", false) || trackOff(root, tr) || (type != "audio" && type != "video")) continue
             val cs = tr.getJSONArray("clips")
             for (j in 0 until cs.length()) {
                 val c = cs.getJSONObject(j)
                 val start = c.optDouble("start", 0.0)
                 val end = start + c.optDouble("dur", 0.0)
-                if (end <= t0) continue
+                if (end <= t0 || c.optBoolean("hidden", false)) continue
                 if (clipKind(tr, c) == "image" || c.optDouble("speed", 1.0) != 1.0) continue
                 val f = File(projectDir, c.optString("src"))
                 if (!f.exists()) continue
