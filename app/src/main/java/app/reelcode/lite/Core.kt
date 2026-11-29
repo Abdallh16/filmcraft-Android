@@ -66,6 +66,12 @@ class Prefs(ctx: Context) {
     }
     fun thinkIdx(model: String, mode: String) = p.getInt("tv_${model}_$mode", 0)
     fun setThinkIdx(model: String, mode: String, v: Int) { p.edit().putInt("tv_${model}_$mode", v).apply() }
+    /** Human readable: the values in use and where each came from. Never shows 0. */
+    fun limitsInfo(model: String): String {
+        val l = limits(model); val lr = learned(model); val kn = ModelLimits.known(model)
+        fun src(ov: Int, lv: Int?, kv: Int?) = if (ov > 0) "your override" else if ((lv ?: 0) > 0) "learned from the provider" else if ((kv ?: 0) > 0) "built-in table by model name" else "default (provider does not publish it)"
+        return "In use: context ${l.ctx} tokens (${src(ctxOverride, lr?.ctx, kn?.ctx)}); max output ${l.out} tokens (${src(outOverride, lr?.out, kn?.out)}). If the provider rejects a size, the app learns the real limit by itself."
+    }
     fun limits(model: String): ModelLimits.L {
         val lr = learned(model); val kn = ModelLimits.known(model)
         var ctx = if (ctxOverride > 0) ctxOverride else if ((lr?.ctx ?: 0) > 0) lr!!.ctx else kn?.ctx ?: ModelLimits.DEF_CTX
