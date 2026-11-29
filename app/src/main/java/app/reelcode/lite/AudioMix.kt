@@ -23,6 +23,7 @@ object AudioMix {
     class Src(val file: File, val startS: Double, val durS: Double, val inS: Double, val speed: Double, val vol: Double,
               val fadeIn: Double, val fadeOut: Double, val voice: Boolean, val duck: Double) {
         var raw: File? = null
+        var clip: org.json.JSONObject? = null
         var frames = 0
     }
 
@@ -47,7 +48,7 @@ object AudioMix {
                 out.add(Src(f, c.optDouble("start", 0.0), c.optDouble("dur", 0.0), c.optDouble("in", 0.0),
                     c.optDouble("speed", 1.0).coerceIn(0.25, 4.0), vol,
                     c.optDouble("fadeIn", 0.0).coerceAtLeast(0.0), c.optDouble("fadeOut", 0.0).coerceAtLeast(0.0),
-                    role == "voice", if (role == "music") c.optDouble("duck", 0.0).coerceIn(0.0, 1.0) else 0.0))
+                    role == "voice", if (role == "music") c.optDouble("duck", 0.0).coerceIn(0.0, 1.0) else 0.0).also { it.clip = c })
             }
         }
         return out
@@ -229,9 +230,12 @@ object AudioMix {
                     val frames = Math.max(0, got) / 4
                     val bb = ByteBuffer.wrap(rb).order(ByteOrder.LITTLE_ENDIAN)
                     val durFrames = s.durS * SR
+                    val kvc = s.clip?.optJSONObject("kf")?.has("volume") == true
+                    var kvG = s.vol
                     for (k in 0 until frames) {
                         val fi = rel + from + k
-                        var g = s.vol
+                        if (kvc && (k == 0 || fi % 441L == 0L)) kvG = (kfValue(s.clip!!, "volume", fi.toDouble() / SR) ?: s.vol).coerceIn(0.0, 2.0)
+                        var g = if (kvc) kvG else s.vol
                         if (s.fadeIn > 0) g *= Math.min(1.0, fi / (s.fadeIn * SR))
                         if (s.fadeOut > 0) g *= Math.min(1.0, (durFrames - fi) / (s.fadeOut * SR)).coerceAtLeast(0.0)
                         val l = (bb.getShort(k * 4) * g).toInt()
