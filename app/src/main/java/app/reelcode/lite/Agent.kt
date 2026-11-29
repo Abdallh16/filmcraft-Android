@@ -349,7 +349,7 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
                 .put("w", n("width fraction: text wrap width (default 0.9) or media box (default 1)")).put("h", n("media box height fraction, default 1"))
                 .put("scale", n("extra scale, default 1")).put("fit", s("cover (default) or contain"))
                 .put("anim", s("none|fade|zoom|slide-up|slide-left|pop|typewriter|typewriter-rtl|reveal-up|bounce|shake|pulse|float|spin-in")).put("size", n("text size in canvas pixels"))
-                .put("color", s("text color #rrggbb")).put("bg", s("text background #aarrggbb")).put("weight", s("bold or normal"))
+                .put("color", s("text color #rrggbb")).put("bg", s("text background #aarrggbb")).put("weight", s("bold or normal")).put("font", s("font name, see set_font; overrides the project font"))
                 .put("volume", n("video/audio 0-2")).put("speed", n("video/audio speed 0.25-4"))
                 .put("kbz0", n("IMAGE ken-burns zoom start")).put("kbz1", n("IMAGE ken-burns zoom end"))
                 .put("rot", n("rotation degrees")).put("opacity", n("0-1")).put("layer", n("-9..9 stacking inside a track, default 0"))
@@ -360,8 +360,10 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
             JSONObject().put("id", s("clip id")).put("fields", JSONObject().put("type", "object").put("description", "fields to change")), listOf("id", "fields")))
         a.put(fn("delete_clip", "Delete a clip by id.", JSONObject().put("id", s("clip id")), listOf("id")))
         a.put(fn("split_clip", "Split a clip at an absolute timeline time. Returns the new second clip id.", JSONObject().put("id", s("clip id")).put("at", n("seconds")), listOf("id", "at")))
+        a.put(fn("set_font", "Set the project font for all text (Arabic: Tajawal, Almarai, Amiri, IBM Plex Sans Arabic, Cairo, El Messiri; Latin: Bebas Neue, Anton, Oswald, Montserrat, Poppins, Playfair Display, Pacifico, Lobster, Caveat, Dancing Script). New texts use it automatically; individual clips can override with the font field. Use an Arabic-capable font for Arabic text.", JSONObject().put("name", s("font name")).put("apply_existing", JSONObject().put("type", "boolean").put("description", "default true")), listOf("name")))
+        a.put(fn("ripple_delete", "Delete a clip and close the gap: later clips on the same track move left.", JSONObject().put("id", s("clip id")), listOf("id")))
         a.put(fn("duplicate_clip", "Copy a clip with all settings; start defaults to right after the original.", JSONObject().put("id", s("clip id")).put("start", n("optional start seconds")), listOf("id")))
-        a.put(fn("set_keyframes", "Animate one property over time. prop: x, y (center fraction), scale, rot (deg), opacity. keys: [{t: seconds from clip START, v, e: linear|in|out|inout|hold}]. Replaces that prop's keys; empty list clears. Example slide in: prop x, keys [{t:0,v:-0.2},{t:0.6,v:0.5,e:out}].",
+        a.put(fn("set_keyframes", "Animate one property over time. prop: x, y (center fraction), scale, rot (deg), opacity. keys: [{t: seconds from clip START, v, e: linear|in|out|inout|hold|back|bounce|elastic|expo|cubic-in|cubic-out|bezier:x1,y1,x2,y2 (CSS cubic-bezier numbers)}]. Replaces that prop's keys; empty list clears. Example slide in: prop x, keys [{t:0,v:-0.2},{t:0.6,v:0.5,e:out}].",
             JSONObject().put("clip", s("clip id")).put("prop", s("x|y|scale|rot|opacity")).put("keys", arr("[{t,v,e}]")), listOf("clip", "prop", "keys")))
         a.put(fn("add_svg", "Design a graphic by writing SVG (illustrations, diagrams, icons, stickers; paper cut-out look = layered shapes). Rasterised once to a transparent PNG and placed as an image clip. Give a viewBox. w/h = size as canvas fractions (default w 1). Or pass src = a saved .svg file (from search_media icon/vector). No Arabic text inside SVG, use text clips.",
             JSONObject().put("svg", s("complete <svg ...> markup")).put("src", s("alternative: project path of an .svg file")).put("name", s("short file name, letters/digits/_"))
@@ -374,6 +376,9 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
                 .put("shadow", JSONObject().put("type", "boolean").put("description", "soft offset shadow")).put("x", n("center x fraction")).put("y", n("center y fraction"))
                 .put("w", n("width fraction of canvas")).put("h", n("height fraction of canvas")).put("start", n("seconds")).put("dur", n("seconds"))
                 .put("anim", s("see add_clip")).put("trans", s("see add_clip")).put("layer", n("-9..9")).put("opacity", n("0-1")).put("rot", n("degrees")), listOf("shape")))
+        a.put(fn("svg_template", "Place a ready-made vector piece (no text inside, add text with add_clip so Arabic and fonts work). template: ${TEMPLATES.joinToString(", ")}. color = main, color2 = accent/outline, w/h = fractions of the canvas, plus start, dur, x, y, anim, layer, opacity, trans, rot. Faster and cleaner than hand-writing SVG.",
+            JSONObject().put("template", s("template name")).put("color", s("#rrggbb or #aarrggbb")).put("color2", s("#rrggbb")).put("strokeW", n("outline px")).put("w", n("width fraction")).put("h", n("height fraction"))
+                .put("start", n("seconds")).put("dur", n("seconds")).put("x", n("center x fraction")).put("y", n("center y fraction")).put("anim", s("see add_clip")).put("layer", n("-9..9")).put("opacity", n("0-1")).put("trans", s("see add_clip")).put("rot", n("degrees")), listOf("template")))
         a.put(fn("add_background", "Full-canvas background behind everything for a time range: solid, linear or radial gradient, with an optional subtle pattern (dots, grid, lines). Change it per scene. Sits at the lowest layer of the image track.",
             JSONObject().put("color", s("#rrggbb")).put("color2", s("optional second colour for a gradient")).put("style", s("solid|linear|radial"))
                 .put("angle", n("linear angle, default 90")).put("pattern", s("none|dots|grid|lines")).put("start", n("seconds")).put("dur", n("seconds")).put("trans", s("transition in, see add_clip")), listOf("color")))
@@ -411,6 +416,7 @@ QUALITY BAR
 - Be inventive: diagrams from shapes and arrows, numbered steps, big numbers, icons from search_media (icon), paper cut-out look = layered rounded shapes with a soft shadow.
 
 RULES
+- Fonts: for Arabic text call set_font once (Tajawal, Cairo, Almarai, Amiri...) before adding text. Use svg_template for lower thirds, callouts, arrows, badges, frames, gradients and vignettes instead of writing SVG by hand. Locked clips (locked=true) and hidden ones are the user's decisions: never change or delete locked clips.
 - Do not stack accidental duplicates: to change an element use update_clip (never add a second copy). Intentional layering is fine (glow, shadow, echo, repeated stickers, loops, same asset at another time/position/size): vary position, size, opacity or timing, or pass dup_ok=true on add_clip. An identical clip at the same place and time is refused as accidental.
 - Never rebuild or clear the timeline. Add with add_clip/add_* tools, change with update_clip, delete only what was asked. The CURRENT TIMELINE below is live (the user may have edited it by hand). After an interrupted turn, continue only what is missing.
 - Coordinates x,y,w,h are fractions of the canvas; x,y = center. set_canvas accepts any ratio.
@@ -598,6 +604,49 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         return runTool("add_clip", ca) + " (svg ${px}px)"
     }
 
+
+    private val TEMPLATES = listOf("lower-third-bar", "lower-third-tag", "callout-bubble", "callout-box", "arrow-right", "arrow-up", "arrow-curve", "badge-circle", "badge-ribbon", "frame-corners", "frame-border", "bracket-left", "bracket-right", "underline-wave", "underline-line", "quote-mark", "burst", "dots-divider", "checkmark", "play-button", "pin", "heart", "progress-track", "glass-card", "gradient-fade-bottom", "gradient-fade-top", "vignette", "sparkle")
+
+    /** Ready-made vector pieces (shapes only; add text as a separate text clip so Arabic and fonts work). */
+    private fun templateSvg(n: String, W: Int, H: Int, c1: String, c2: String, sw: Double): String {
+        val w = W.toDouble(); val h = H.toDouble()
+        fun f(x: Double) = "%.1f".format(java.util.Locale.US, x)
+        val head = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$W\" height=\"$H\" viewBox=\"0 0 $W $H\">"
+        val s = Math.max(2.0, sw)
+        val body = when (n) {
+            "lower-third-bar" -> "<rect x=\"0\" y=\"0\" width=\"$w\" height=\"$h\" rx=\"${f(h * 0.18)}\" fill=\"$c1\"/><rect x=\"0\" y=\"0\" width=\"${f(w * 0.025)}\" height=\"$h\" rx=\"${f(h * 0.1)}\" fill=\"$c2\"/>"
+            "lower-third-tag" -> "<rect x=\"0\" y=\"0\" width=\"${f(w * 0.22)}\" height=\"$h\" fill=\"$c2\"/><rect x=\"${f(w * 0.22)}\" y=\"0\" width=\"${f(w * 0.78)}\" height=\"$h\" fill=\"$c1\"/>"
+            "callout-bubble" -> "<path d=\"M${f(h*0.3)} 0 H${f(w - h * 0.3)} Q$w 0 $w ${f(h*0.3)} V${f(h*0.62)} Q$w ${f(h*0.82)} ${f(w - h*0.3)} ${f(h*0.82)} H${f(w*0.3)} L${f(w*0.2)} $h L${f(w*0.2)} ${f(h*0.82)} H${f(h*0.3)} Q0 ${f(h*0.82)} 0 ${f(h*0.62)} V${f(h*0.3)} Q0 0 ${f(h*0.3)} 0 Z\" fill=\"$c1\" stroke=\"$c2\" stroke-width=\"$s\"/>"
+            "callout-box" -> "<rect x=\"${f(s/2)}\" y=\"${f(s/2)}\" width=\"${f(w-s)}\" height=\"${f(h-s)}\" rx=\"${f(h*0.12)}\" fill=\"$c1\" stroke=\"$c2\" stroke-width=\"$s\"/>"
+            "arrow-right" -> "<path d=\"M0 ${f(h*0.35)} H${f(w*0.65)} V0 L$w ${f(h/2)} L${f(w*0.65)} $h V${f(h*0.65)} H0 Z\" fill=\"$c1\"/>"
+            "arrow-up" -> "<path d=\"M${f(w*0.35)} $h V${f(h*0.4)} H0 L${f(w/2)} 0 L$w ${f(h*0.4)} H${f(w*0.65)} V$h Z\" fill=\"$c1\"/>"
+            "arrow-curve" -> "<path d=\"M${f(s)} ${f(h*0.85)} Q${f(w*0.5)} ${f(-h*0.2)} ${f(w*0.88)} ${f(h*0.35)}\" fill=\"none\" stroke=\"$c1\" stroke-width=\"${f(s*1.6)}\" stroke-linecap=\"round\"/><path d=\"M${f(w*0.74)} ${f(h*0.22)} L$w ${f(h*0.4)} L${f(w*0.74)} ${f(h*0.62)}\" fill=\"none\" stroke=\"$c1\" stroke-width=\"${f(s*1.6)}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
+            "badge-circle" -> "<circle cx=\"${f(w/2)}\" cy=\"${f(h/2)}\" r=\"${f(Math.min(w,h)/2 - s)}\" fill=\"$c1\" stroke=\"$c2\" stroke-width=\"${f(s)}\"/>"
+            "badge-ribbon" -> "<path d=\"M0 0 H$w L${f(w*0.94)} ${f(h/2)} L$w $h H0 L${f(w*0.06)} ${f(h/2)} Z\" fill=\"$c1\"/>"
+            "frame-corners" -> { val l = Math.min(w, h) * 0.18; "<g fill=\"none\" stroke=\"$c1\" stroke-width=\"${f(s*1.5)}\" stroke-linecap=\"round\"><path d=\"M${f(s)} ${f(l)} V${f(s)} H${f(l)}\"/><path d=\"M${f(w-l)} ${f(s)} H${f(w-s)} V${f(l)}\"/><path d=\"M${f(w-s)} ${f(h-l)} V${f(h-s)} H${f(w-l)}\"/><path d=\"M${f(l)} ${f(h-s)} H${f(s)} V${f(h-l)}\"/></g>" }
+            "frame-border" -> "<rect x=\"${f(s/2)}\" y=\"${f(s/2)}\" width=\"${f(w-s)}\" height=\"${f(h-s)}\" rx=\"${f(Math.min(w,h)*0.04)}\" fill=\"none\" stroke=\"$c1\" stroke-width=\"$s\"/>"
+            "bracket-left" -> "<path d=\"M${f(w-s)} ${f(s)} H${f(w*0.45)} Q${f(s)} ${f(s)} ${f(s)} ${f(h*0.25)} V${f(h*0.75)} Q${f(s)} ${f(h-s)} ${f(w*0.45)} ${f(h-s)} H${f(w-s)}\" fill=\"none\" stroke=\"$c1\" stroke-width=\"${f(s*1.4)}\" stroke-linecap=\"round\"/>"
+            "bracket-right" -> "<path d=\"M${f(s)} ${f(s)} H${f(w*0.55)} Q${f(w-s)} ${f(s)} ${f(w-s)} ${f(h*0.25)} V${f(h*0.75)} Q${f(w-s)} ${f(h-s)} ${f(w*0.55)} ${f(h-s)} H${f(s)}\" fill=\"none\" stroke=\"$c1\" stroke-width=\"${f(s*1.4)}\" stroke-linecap=\"round\"/>"
+            "underline-wave" -> { val sb = StringBuilder("M0 ${f(h/2)}"); var x = 0.0; val step = Math.max(8.0, h * 1.6); var up = true; while (x < w) { sb.append(" Q${f(x + step/2)} ${f(if (up) 0.0 else h)} ${f(Math.min(w, x + step))} ${f(h/2)}"); x += step; up = !up }; "<path d=\"$sb\" fill=\"none\" stroke=\"$c1\" stroke-width=\"${f(s*1.2)}\" stroke-linecap=\"round\"/>" }
+            "underline-line" -> "<rect x=\"0\" y=\"${f(h/2 - s/2)}\" width=\"$w\" height=\"${f(s)}\" rx=\"${f(s/2)}\" fill=\"$c1\"/>"
+            "quote-mark" -> "<path d=\"M${f(w*0.05)} ${f(h*0.95)} L${f(w*0.2)} ${f(h*0.5)} H${f(w*0.05)} V${f(h*0.05)} H${f(w*0.42)} V${f(h*0.5)} L${f(w*0.3)} ${f(h*0.95)} Z M${f(w*0.55)} ${f(h*0.95)} L${f(w*0.7)} ${f(h*0.5)} H${f(w*0.55)} V${f(h*0.05)} H${f(w*0.92)} V${f(h*0.5)} L${f(w*0.8)} ${f(h*0.95)} Z\" fill=\"$c1\"/>"
+            "burst" -> { val sb = StringBuilder(); val cx = w/2; val cy = h/2; for (i in 0 until 24) { val ang = Math.PI * 2 * i / 24; val r = if (i % 2 == 0) 0.5 else 0.38; sb.append(if (i == 0) "M" else "L").append(f(cx + Math.cos(ang) * w * r)).append(' ').append(f(cy + Math.sin(ang) * h * r)).append(' ') }; "<path d=\"${sb}Z\" fill=\"$c1\" stroke=\"$c2\" stroke-width=\"$s\"/>" }
+            "dots-divider" -> { val sb = StringBuilder(); val r = Math.max(3.0, h * 0.18); val n2 = Math.max(3, (w / (r * 4)).toInt()); for (i in 0 until n2) sb.append("<circle cx=\"${f(w * (i + 0.5) / n2)}\" cy=\"${f(h/2)}\" r=\"${f(r)}\" fill=\"$c1\"/>"); sb.toString() }
+            "checkmark" -> "<circle cx=\"${f(w/2)}\" cy=\"${f(h/2)}\" r=\"${f(Math.min(w,h)/2)}\" fill=\"$c1\"/><path d=\"M${f(w*0.28)} ${f(h*0.52)} L${f(w*0.44)} ${f(h*0.68)} L${f(w*0.74)} ${f(h*0.34)}\" fill=\"none\" stroke=\"$c2\" stroke-width=\"${f(Math.min(w,h)*0.1)}\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
+            "play-button" -> "<circle cx=\"${f(w/2)}\" cy=\"${f(h/2)}\" r=\"${f(Math.min(w,h)/2)}\" fill=\"$c1\"/><path d=\"M${f(w*0.4)} ${f(h*0.3)} L${f(w*0.72)} ${f(h*0.5)} L${f(w*0.4)} ${f(h*0.7)} Z\" fill=\"$c2\"/>"
+            "pin" -> "<path d=\"M${f(w/2)} $h C${f(w*0.1)} ${f(h*0.6)} ${f(w*0.1)} ${f(h*0.3)} ${f(w*0.1)} ${f(h*0.35)} A${f(w*0.4)} ${f(w*0.4)} 0 1 1 ${f(w*0.9)} ${f(h*0.35)} C${f(w*0.9)} ${f(h*0.6)} ${f(w*0.5)} $h ${f(w/2)} $h Z\" fill=\"$c1\"/><circle cx=\"${f(w/2)}\" cy=\"${f(h*0.35)}\" r=\"${f(w*0.15)}\" fill=\"$c2\"/>"
+            "heart" -> "<path d=\"M${f(w/2)} ${f(h*0.92)} C${f(-w*0.15)} ${f(h*0.45)} ${f(w*0.2)} ${f(-h*0.05)} ${f(w/2)} ${f(h*0.28)} C${f(w*0.8)} ${f(-h*0.05)} ${f(w*1.15)} ${f(h*0.45)} ${f(w/2)} ${f(h*0.92)} Z\" fill=\"$c1\"/>"
+            "progress-track" -> "<rect x=\"0\" y=\"0\" width=\"$w\" height=\"$h\" rx=\"${f(h/2)}\" fill=\"$c2\"/><rect x=\"0\" y=\"0\" width=\"${f(w*0.6)}\" height=\"$h\" rx=\"${f(h/2)}\" fill=\"$c1\"/>"
+            "glass-card" -> "<rect x=\"${f(s/2)}\" y=\"${f(s/2)}\" width=\"${f(w-s)}\" height=\"${f(h-s)}\" rx=\"${f(Math.min(w,h)*0.1)}\" fill=\"$c1\" fill-opacity=\"0.28\" stroke=\"$c2\" stroke-opacity=\"0.55\" stroke-width=\"$s\"/>"
+            "gradient-fade-bottom" -> "<defs><linearGradient id=\"g\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"$c1\" stop-opacity=\"0\"/><stop offset=\"1\" stop-color=\"$c1\" stop-opacity=\"0.85\"/></linearGradient></defs><rect width=\"$w\" height=\"$h\" fill=\"url(#g)\"/>"
+            "gradient-fade-top" -> "<defs><linearGradient id=\"g\" x1=\"0\" y1=\"1\" x2=\"0\" y2=\"0\"><stop offset=\"0\" stop-color=\"$c1\" stop-opacity=\"0\"/><stop offset=\"1\" stop-color=\"$c1\" stop-opacity=\"0.85\"/></linearGradient></defs><rect width=\"$w\" height=\"$h\" fill=\"url(#g)\"/>"
+            "vignette" -> "<defs><radialGradient id=\"g\" cx=\"0.5\" cy=\"0.5\" r=\"0.75\"><stop offset=\"0.55\" stop-color=\"$c1\" stop-opacity=\"0\"/><stop offset=\"1\" stop-color=\"$c1\" stop-opacity=\"0.7\"/></radialGradient></defs><rect width=\"$w\" height=\"$h\" fill=\"url(#g)\"/>"
+            "sparkle" -> "<path d=\"M${f(w/2)} 0 Q${f(w*0.55)} ${f(h*0.45)} $w ${f(h/2)} Q${f(w*0.55)} ${f(h*0.55)} ${f(w/2)} $h Q${f(w*0.45)} ${f(h*0.55)} 0 ${f(h/2)} Q${f(w*0.45)} ${f(h*0.45)} ${f(w/2)} 0 Z\" fill=\"$c1\"/>"
+            else -> ""
+        }
+        return head + body + "</svg>"
+    }
+
     private fun shapeSvg(a: JSONObject, pw: Int, ph: Int): String {
         val shape = a.optString("shape", "rect")
         val (fill, fo) = col(a.optString("fill"), "#2563EB")
@@ -700,6 +749,19 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     val a2 = JSONObject(args.toString()).put("w", wf).put("h", hf)
                     host.say("\u25FC\uFE0F ${args.optString("shape")}")
                     placeSvg(shapeSvg(args, pw, ph), "shape", a2, wf, hf)
+                }
+                "svg_template" -> {
+                    val nm = args.optString("template")
+                    if (nm !in TEMPLATES) return "error: unknown template. Available: " + TEMPLATES.joinToString(", ")
+                    val (cw, ch) = canvas()
+                    val dw = when (nm) { "vignette", "gradient-fade-bottom", "gradient-fade-top", "frame-border" -> 1.0; "lower-third-bar", "lower-third-tag", "glass-card", "callout-bubble", "callout-box" -> 0.8; "progress-track" -> 0.7; "underline-wave", "underline-line", "dots-divider" -> 0.5; else -> 0.25 }
+                    val dh = when (nm) { "vignette", "gradient-fade-bottom", "gradient-fade-top", "frame-border" -> 1.0; "lower-third-bar", "lower-third-tag" -> 0.09; "glass-card", "callout-bubble", "callout-box" -> 0.16; "progress-track" -> 0.012; "underline-wave" -> 0.02; "underline-line", "dots-divider" -> 0.012; "burst", "sparkle", "badge-circle", "checkmark", "play-button" -> 0.25 * cw / ch; else -> 0.14 }
+                    val wf = if (args.has("w")) args.optDouble("w") else dw
+                    val hf = if (args.has("h")) args.optDouble("h") else dh
+                    val pw = (wf * cw).toInt().coerceIn(8, 2048); val ph = (hf * ch).toInt().coerceIn(4, 2048)
+                    val a2 = JSONObject(args.toString()).put("w", wf).put("h", hf)
+                    host.say("\uD83E\uDDE9 $nm")
+                    placeSvg(templateSvg(nm, pw, ph, col(args.optString("color"), "#2563EB").first, col(args.optString("color2"), "#FFFFFF").first, args.optDouble("strokeW", 6.0)), nm, a2, wf, hf)
                 }
                 "add_background" -> {
                     val (cw, ch) = canvas()
@@ -807,7 +869,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     }
                     host.exec(name, args)
                 }
-                "get_timeline", "set_canvas", "add_track", "update_clip", "delete_clip", "check_timeline", "render_video", "set_keyframes", "split_clip", "duplicate_clip" -> {
+                "get_timeline", "set_canvas", "add_track", "update_clip", "delete_clip", "check_timeline", "render_video", "set_keyframes", "split_clip", "duplicate_clip", "set_font", "ripple_delete" -> {
                     if (name == "render_video") host.say("\uD83C\uDFAC render...")
                     host.exec(name, args)
                 }
