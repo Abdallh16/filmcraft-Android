@@ -81,7 +81,7 @@ class PreviewOverlay(ctx: Context, private val tl: Timeline,
             for (j in 0 until cs.length()) {
                 val c = cs.getJSONObject(j)
                 val s = c.optDouble("start", 0.0)
-                if (t < s || t > s + c.optDouble("dur", 0.0)) continue
+                if (t < s || t > s + c.optDouble("dur", 0.0) || c.optBoolean("hidden", false) || track.optBoolean("hidden", false)) continue
                 val b = boxOf(track, c, t) ?: continue
                 if (!contains(b, px, py)) continue
                 val ly = i * 10 + num(c, "layer", 0.0)
@@ -194,14 +194,14 @@ class PreviewOverlay(ctx: Context, private val tl: Timeline,
                 val u = t - c.optDouble("start", 0.0)
                 if (Math.abs(e.x - downX) > 4 * d || Math.abs(e.y - downY) > 4 * d) moved = true
                 when (mode) {
-                    M.MOVE -> if (moved) {
+                    M.MOVE -> if (moved && !c.optBoolean("locked", false)) {
                         begin()
                         var nx = oX + (e.x - downX) / k / W; var ny = oY + (e.y - downY) / k / H
                         guideX = Math.abs(nx - 0.5) < 0.015; guideY = Math.abs(ny - 0.5) < 0.015
                         if (guideX) nx = 0.5; if (guideY) ny = 0.5
                         setProp(c, "x", nx, u); setProp(c, "y", ny, u); onLive()
                     }
-                    M.HANDLE -> {
+                    M.HANDLE -> if (!c.optBoolean("locked", false)) {
                         begin()
                         val tr = trackOf(c.optString("id")); val b = if (tr != null) boxOf(tr, c, t) else null
                         if (b != null) {
@@ -212,7 +212,7 @@ class PreviewOverlay(ctx: Context, private val tl: Timeline,
                             setProp(c, "rot", nr, u); onLive()
                         }
                     }
-                    M.PINCH -> if (e.pointerCount >= 2) {
+                    M.PINCH -> if (e.pointerCount >= 2 && !c.optBoolean("locked", false)) {
                         val dist = Math.hypot((e.getX(0) - e.getX(1)).toDouble(), (e.getY(0) - e.getY(1)).toDouble())
                         val ang = Math.toDegrees(Math.atan2((e.getY(1) - e.getY(0)).toDouble(), (e.getX(1) - e.getX(0)).toDouble()))
                         setProp(c, "scale", (oS * dist / pD0).coerceIn(0.05, 20.0), u)
