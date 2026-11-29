@@ -49,6 +49,24 @@ object Thumbs {
     }
 }
 
+object Waves {
+    const val BARS = 400
+    private val cache = HashMap<String, FloatArray>()
+    private val busy = HashSet<String>()
+    private val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val ui = android.os.Handler(android.os.Looper.getMainLooper())
+    fun get(dir: File, src: String, onLoaded: () -> Unit): FloatArray? {
+        synchronized(cache) { cache[src]?.let { return it } }
+        if (!busy.add(src)) return null
+        pool.execute {
+            val p = try { AudioMix.peaks(File(dir, src), BARS) } catch (_: Throwable) { null }
+            if (p != null) synchronized(cache) { cache[src] = p }
+            ui.post { if (p != null) onLoaded() }
+        }
+        return null
+    }
+}
+
 class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callbacks) : View(ctx) {
     var projectDir: File? = null
     private val pinch = android.view.ScaleGestureDetector(ctx, object : android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -154,6 +172,23 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                             x += w
                         }
                         c.restore()
+                    }
+                }
+                if (kind == "audio" && dir != null) {
+                    val pk = Waves.get(dir, cl.optString("src")) { invalidate() }
+                    val sd = cl.optDouble("srcDur", 0.0)
+                    if (pk != null && sd > 0) {
+                        paint.color = 0xCCFFFFFF.toInt()
+                        val mid = (rect.top + rect.bottom - 16 * d) / 2
+                        val amp = (rect.height() - 20 * d) / 2
+                        var x = Math.max(x0, rect.left)
+                        val sp = cl.optDouble("speed", 1.0)
+                        while (x < rect.right) {
+                            val st = cl.optDouble("in", 0.0) + (x - x0) / pps * sp
+                            val bi = (st / sd * Waves.BARS).toInt()
+                            if (bi in 0 until Waves.BARS) { val a = Math.max(1f, pk[bi] * amp); c.drawRect(x, mid - a, x + 2 * d, mid + a, paint) }
+                            x += 3 * d
+                        }
                     }
                 }
                 val sel = cl.optString("id") == selClip
