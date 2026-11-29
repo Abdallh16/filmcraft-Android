@@ -64,11 +64,14 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     private lateinit var seek: SeekBar
     private lateinit var timeLabel: TextView
     private lateinit var overlay: PreviewOverlay
-    private lateinit var tabChat: LinearLayout
-    private lateinit var tabTimeline: LinearLayout
     private lateinit var toolsAdd: LinearLayout
     private lateinit var toolsClip: LinearLayout
-    private var onTimelineTab = false
+    private var onTimelineTab = true
+    private var full = false
+    private lateinit var chatSheet: LinearLayout
+    private lateinit var fab: TextView
+    private lateinit var canvasBtn: TextView
+    private lateinit var contentBox: FrameLayout
     private lateinit var undoBtn: TextView
     private lateinit var redoBtn: TextView
     private lateinit var exportBtn: TextView
@@ -173,21 +176,21 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
-        bar.setPadding(dp(12), dp(6), dp(12), dp(6))
-        bar.setBackgroundColor(C_BAR)
-        val title = TextView(this)
-        title.text = "ReelCode"; title.textSize = 19f; title.setTypeface(null, Typeface.BOLD)
-        title.setSingleLine(true); title.setTextColor(C_TXT)
-        bar.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        undoBtn = chip("↶") { doUndo() }
-        bar.addView(undoBtn)
-        redoBtn = chip("↷") { doRedo() }
-        bar.addView(redoBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).also { it.leftMargin = dp(6) })
+        bar.setPadding(dp(8), dp(6), dp(8), dp(6))
+        bar.setBackgroundColor(C_BG)
+        bar.addView(chip("\u2039") { finish() }, LinearLayout.LayoutParams(-2, -2))
+        bar.addView(chip("?") { showSkills() }, LinearLayout.LayoutParams(-2, -2).also { it.leftMargin = dp(6) })
+        canvasBtn = TextView(this)
+        canvasBtn.textSize = 14f; canvasBtn.setTextColor(C_TXT); canvasBtn.gravity = Gravity.CENTER; canvasBtn.setSingleLine(true)
+        canvasBtn.setOnClickListener { canvasDialog() }
+        bar.addView(canvasBtn, LinearLayout.LayoutParams(0, -2, 1f))
         lateinit var more: TextView
-        more = chip("⋯") { showMenu(more) }
-        bar.addView(more, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).also { it.leftMargin = dp(6) })
-        exportBtn = chip("Export", ACCENT, Color.WHITE) { startExportUi() }
-        bar.addView(exportBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).also { it.leftMargin = dp(6) })
+        more = chip("\u22EF") { showMenu(more) }
+        bar.addView(more, LinearLayout.LayoutParams(-2, -2).also { it.rightMargin = dp(6) })
+        exportBtn = chip("\u21EA", ACCENT, Color.WHITE) { startExportUi() }
+        bar.addView(exportBtn, LinearLayout.LayoutParams(-2, -2))
+        undoBtn = chip("\u21B6") { doUndo() }
+        redoBtn = chip("\u21B7") { doRedo() }
         root.addView(bar)
 
         previewBox = FrameLayout(this)
@@ -199,29 +202,27 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             { preview.setProject(tl.root.toString()); timelineView.invalidate() },
             { tl.save(); refreshAll() })
         previewBox.addView(overlay, FrameLayout.LayoutParams(dp(100), dp(100), Gravity.CENTER))
+        val fsBtn = chip("\u26F6") { toggleFull() }
+        previewBox.addView(fsBtn, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).also { it.rightMargin = dp(8); it.bottomMargin = dp(8) })
         previewBox.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitPreview() }
         root.addView(previewBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 5f))
 
         val tr = LinearLayout(this)
         tr.orientation = LinearLayout.HORIZONTAL
         tr.gravity = Gravity.CENTER_VERTICAL
-        tr.setPadding(dp(10), dp(4), dp(10), dp(4))
-        tr.setBackgroundColor(C_BAR)
-        playBtn = chip("▶", ACCENT, Color.WHITE) { togglePlay() }
-        tr.addView(playBtn, LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.WRAP_CONTENT))
+        tr.setPadding(dp(10), dp(2), dp(10), dp(2))
+        tr.setBackgroundColor(C_BG)
         seek = SeekBar(this)
-        seek.max = 1000
-        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar, p: Int, fromUser: Boolean) {
-                if (fromUser) seekTo(tl.duration() * p / 1000.0)
-            }
-            override fun onStartTrackingTouch(sb: SeekBar) { stopPlayback() }
-            override fun onStopTrackingTouch(sb: SeekBar) {}
-        })
-        tr.addView(seek, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         timeLabel = TextView(this)
-        timeLabel.textSize = 12f; timeLabel.setTextColor(C_DIM); timeLabel.text = "0:00.0 / 0:00.0"
-        tr.addView(timeLabel)
+        timeLabel.textSize = 12f; timeLabel.setTextColor(C_DIM); timeLabel.text = "0.00 / 0.00"
+        tr.addView(timeLabel, LinearLayout.LayoutParams(0, -2, 1.2f))
+        tr.addView(chip("\u23EE") { stopPlayback(); seekTo(0.0) })
+        playBtn = chip("\u25B6", ACCENT, Color.WHITE) { togglePlay() }
+        tr.addView(playBtn, LinearLayout.LayoutParams(dp(52), -2).also { it.leftMargin = dp(6); it.rightMargin = dp(6) })
+        tr.addView(chip("\u23ED") { stopPlayback(); seekTo(tl.duration()) })
+        tr.addView(chip("\u2699") { canvasDialog() }, LinearLayout.LayoutParams(-2, -2).also { it.leftMargin = dp(10) })
+        tr.addView(View(this), LinearLayout.LayoutParams(0, 1, 0.4f))
+        tr.addView(undoBtn); tr.addView(redoBtn, LinearLayout.LayoutParams(-2, -2).also { it.leftMargin = dp(6) })
         root.addView(tr)
 
         val content = FrameLayout(this)
@@ -232,7 +233,6 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         chatList.setPadding(dp(10), dp(4), dp(10), dp(8))
         chatScroll.addView(chatList)
         chatPane = chatScroll
-        content.addView(chatPane, FrameLayout.LayoutParams(-1, -1))
         // timeline pane
         val tp = LinearLayout(this)
         tp.orientation = LinearLayout.VERTICAL
@@ -245,6 +245,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         timelinePane = tp
         content.addView(timelinePane, FrameLayout.LayoutParams(-1, -1))
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 4f))
+        contentBox = content
 
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
@@ -268,52 +269,74 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         sendBtn = chip("Send", ACCENT, Color.WHITE) { if (Session.busy) stopTurn() else onSend(null) }
         row.addView(sendBtn, LinearLayout.LayoutParams(-2, -2).also { it.leftMargin = dp(6) })
         inputRow = row
-        root.addView(row)
         // bottom toolbar: navigation on the left, tools (or clip actions when a clip is selected) scrolling on the right
         val bottom = LinearLayout(this)
         bottom.orientation = LinearLayout.HORIZONTAL
         bottom.setBackgroundColor(C_BAR)
-        tabChat = tool("\uD83D\uDCAC", "Chat") { showTab(true) }
-        tabTimeline = tool("\uD83C\uDF9E", "Timeline") { showTab(false) }
-        bottom.addView(tabChat); bottom.addView(tabTimeline)
-        val sep = View(this); sep.setBackgroundColor(0xFF2A2F3A.toInt())
-        bottom.addView(sep, LinearLayout.LayoutParams(dp(1), dp(34)).also { it.gravity = Gravity.CENTER_VERTICAL; it.leftMargin = dp(4); it.rightMargin = dp(4) })
         val hs = HorizontalScrollView(this)
         hs.isHorizontalScrollBarEnabled = false
         val holder = FrameLayout(this)
         toolsAdd = toolRow(); toolsClip = toolRow()
-        toolsAdd.addView(tool("\uD83C\uDFAC", "Video") { pick("video") })
-        toolsAdd.addView(tool("\uD83D\uDDBC", "Image") { pick("image") })
-        toolsAdd.addView(tool("T", "Text") { addTextDialog() })
-        toolsAdd.addView(tool("\u266A", "Audio") { pick("audio") })
-        toolsAdd.addView(tool("\u2630", "Track") { trackTypeMenu() })
-        toolsAdd.addView(tool("\uD83D\uDD07", "Mute") { toggleMute() })
-        toolsAdd.addView(tool("\u2796", "Zoom -") { timelineView.pps = Math.max(20f, timelineView.pps / 1.4f); timelineView.invalidate() })
-        toolsAdd.addView(tool("\u2795", "Zoom +") { timelineView.pps = Math.min(400f, timelineView.pps * 1.4f); timelineView.invalidate() })
-        toolsClip.addView(tool("\u270E", "Edit") { editSelected() })
-        toolsClip.addView(tool("\u2702", "Split") { splitSelected() })
-        toolsClip.addView(tool("\u29C9", "Duplicate") { duplicateSelected() })
-        toolsClip.addView(tool("\u25C6", "Keyframe") { keyframeDialog() })
-        toolsClip.addView(tool("\uD83D\uDDD1", "Delete") { deleteSelected() })
-        toolsClip.addView(tool("\u2715", "Done") { timelineView.selClip = null; timelineView.invalidate(); updateTools() })
+        toolsAdd.addView(tool("\uD83C\uDFAC", "فيديو") { pick("video") })
+        toolsAdd.addView(tool("\uD83D\uDDBC", "صورة") { pick("image") })
+        toolsAdd.addView(tool("T", "نص") { addTextDialog() })
+        toolsAdd.addView(tool("\u266A", "صوت") { pick("audio") })
+        toolsAdd.addView(tool("\u2630", "الطبقات") { showLayers() })
+        toolsAdd.addView(tool("\u2795", "مسار") { trackTypeMenu() })
+        toolsAdd.addView(tool("\uD83D\uDD07", "كتم") { toggleMute() })
+        toolsAdd.addView(tool("\u2796", "تصغير") { timelineView.pps = Math.max(20f, timelineView.pps / 1.4f); timelineView.invalidate() })
+        toolsAdd.addView(tool("\u2795", "تكبير") { timelineView.pps = Math.min(400f, timelineView.pps * 1.4f); timelineView.invalidate() })
+        toolsClip.addView(tool("\u270E", "تعديل") { editSelected() })
+        toolsClip.addView(tool("\u2702", "تقسيم") { splitSelected() })
+        toolsClip.addView(tool("\u29C9", "نسخ") { duplicateSelected() })
+        toolsClip.addView(tool("\u25C6", "حركة") { keyframeDialog() })
+        toolsClip.addView(tool("\uD83D\uDDD1", "حذف") { deleteSelected() })
+        toolsClip.addView(tool("\u2715", "تم") { timelineView.selClip = null; timelineView.invalidate(); updateTools() })
         holder.addView(toolsAdd); holder.addView(toolsClip)
         hs.addView(holder)
         bottom.addView(hs, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(bottom)
-        setContentView(root)
-        showTab(true)
+        // floating chat: a button over the editor opens a bottom sheet; closing it only hides it, the agent turn keeps running
+        val frame = FrameLayout(this)
+        frame.addView(root, FrameLayout.LayoutParams(-1, -1))
+        val sheet = LinearLayout(this)
+        sheet.orientation = LinearLayout.VERTICAL
+        sheet.background = bg(C_BG, 16)
+        sheet.elevation = dp(12).toFloat()
+        val hd = LinearLayout(this); hd.gravity = Gravity.CENTER_VERTICAL; hd.setPadding(dp(14), dp(6), dp(8), dp(6))
+        val ht = TextView(this); ht.text = "\uD83D\uDCAC الوكيل / Agent"; ht.setTextColor(C_TXT); ht.textSize = 16f; ht.setTypeface(null, Typeface.BOLD)
+        hd.addView(ht, LinearLayout.LayoutParams(0, -2, 1f))
+        hd.addView(chip("\u2715") { showTab(false) })
+        sheet.addView(hd)
+        sheet.addView(chatPane, LinearLayout.LayoutParams(-1, 0, 1f))
+        sheet.addView(inputRow)
+        sheet.visibility = View.GONE
+        chatSheet = sheet
+        frame.addView(sheet, FrameLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.66).toInt(), Gravity.BOTTOM))
+        fab = TextView(this)
+        fab.text = "\uD83D\uDCAC"; fab.textSize = 24f; fab.gravity = Gravity.CENTER; fab.background = bg(ACCENT, 40); fab.elevation = dp(8).toFloat()
+        fab.setOnClickListener { showTab(true) }
+        frame.addView(fab, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM or Gravity.END).also { it.rightMargin = dp(14); it.bottomMargin = dp(86) })
+        setContentView(frame)
+        onTimelineTab = true
+        showTab(false)
+    }
+
+    private fun toggleFull() {
+        full = !full
+        val lp = previewBox.layoutParams as LinearLayout.LayoutParams
+        lp.weight = if (full) 11f else 5f
+        previewBox.layoutParams = lp
+        contentBox.visibility = if (full) View.GONE else View.VISIBLE
     }
 
     private fun showTab(chat: Boolean) {
-        onTimelineTab = !chat
-        chatPane.visibility = if (chat) View.VISIBLE else View.GONE
-        inputRow.visibility = if (chat) View.VISIBLE else View.GONE
-        timelinePane.visibility = if (chat) View.GONE else View.VISIBLE
-        for ((v, on) in listOf(tabChat to chat, tabTimeline to !chat)) {
-            (v.getChildAt(0) as TextView).setTextColor(if (on) ACCENT else C_TXT)
-            (v.getChildAt(1) as TextView).setTextColor(if (on) ACCENT else C_DIM)
+        chatSheet.visibility = if (chat) View.VISIBLE else View.GONE
+        fab.visibility = if (chat) View.GONE else View.VISIBLE
+        if (chat) { chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) } } else {
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager).hideSoftInputFromWindow(input.windowToken, 0)
+            timelineView.invalidate()
         }
-        if (!chat) timelineView.invalidate()
         updateTools()
     }
 
@@ -325,11 +348,15 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         m.menu.add(0, 4, 3, "New project")
         m.menu.add(0, 5, 4, "Debug log")
         m.menu.add(0, 6, 1, "Skills")
+        m.menu.add(0, 7, 5, "Layers")
+        m.menu.add(0, 8, 6, "Copy timeline JSON (for bug reports)")
         m.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> showSettings()
                 2 -> canvasDialog()
                 6 -> showSkills()
+                7 -> showLayers()
+                8 -> { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("timeline", tl.root.toString(2))); Toast.makeText(this, "Timeline JSON copied", Toast.LENGTH_SHORT).show() }
                 3 -> { resetTurn(); agent.clear(); chatList.removeAllViews() }
                 5 -> showDebug()
                 4 -> AlertDialog.Builder(this).setTitle("New project?").setMessage("Clears the timeline (Undo can bring it back).")
@@ -386,7 +413,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             val c = cur()
             if (c == null) { Toast.makeText(this, "Invalid ratio", Toast.LENGTH_SHORT).show(); return@setPositiveButton }
             tl.snapshot()
-            tl.scaleTextForCanvas(Math.min(tl.width, tl.height), Math.min(c.first, c.second))
+            tl.relayoutForCanvas(tl.width, tl.height, c.first, c.second)
             tl.setCanvas(c.first, c.second)
             refreshAll()
             addBubble("tool", "Canvas is now ${c.first}x${c.second}")
@@ -482,7 +509,8 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
 
     private fun refreshTime() {
         val d = tl.duration()
-        timeLabel.text = fmt(curT) + " / " + fmt(d)
+        timeLabel.text = "%.2f / %.2f".format(java.util.Locale.US, curT, d)
+        canvasBtn.text = "\u25A3 " + tl.width + "x" + tl.height + " \u25BE"
         seek.progress = if (d > 0) Math.min(1000, (curT / d * 1000).toInt()) else 0
         timelineView.playhead = curT
         if (::overlay.isInitialized) overlay.invalidate()
@@ -657,7 +685,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             if (multiline) { e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE } else e.setSingleLine(true)
             col.addView(e); fields[key] = e
         }
-        if (type == "text") { field("text", "Text", true); field("size", "Size (px)"); field("color", "Color (#rrggbb)"); field("bg", "Background (#aarrggbb, optional)"); field("stroke", "Outline width (px)"); field("strokeColor", "Outline color"); field("align", "Align: left, center, right"); field("y", "Vertical position 0-1") }
+        if (type == "text") { field("text", "Text", true); field("size", "Size (px)"); field("color", "Color (#rrggbb)"); field("bg", "Background (#aarrggbb, optional)"); field("stroke", "Outline width (px)"); field("strokeColor", "Outline color"); field("align", "Align: left, center, right"); field("y", "Vertical position 0-1"); field("font", "Font: " + Fonts.names().joinToString(", ")) }
         if (type == "image") { field("fit", "Fit: cover (crop) or contain"); field("kbz0", "Ken-burns zoom start (1 = none)"); field("kbz1", "Ken-burns zoom end (e.g. 1.2)"); field("kbx0", "Pan x start (-0.1..0.1)"); field("kbx1", "Pan x end"); field("kby0", "Pan y start"); field("kby1", "Pan y end") }
         if (type == "video") { field("in", "Trim: start inside the file (s)"); field("speed", "Speed 0.25-4"); field("volume", "Volume 0-1"); field("fit", "Fit: cover or contain") }
         if (type == "audio") { field("in", "Start inside the file (s)"); field("volume", "Volume 0-2 (1 = normal)"); field("fadeIn", "Fade in (s)"); field("fadeOut", "Fade out (s)"); field("role", "Role: music, voice or sfx"); field("duck", "Music ducking under speech: level 0-1 (0 = off, 0.25 = quiet)") }
@@ -674,12 +702,81 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                 if (v.isEmpty()) { if (k == "bg") c.remove("bg"); continue }
                 val numeric = k in listOf("size", "y", "volume", "start", "dur", "in", "speed", "kbz0", "kbz1", "kbx0", "kbx1", "kby0", "kby1", "rot", "opacity", "transDur", "bright", "contrast", "sat", "stroke", "fadeIn", "fadeOut", "duck")
                 if (numeric) { val d = v.toDoubleOrNull(); if (d != null) c.put(k, d) } else c.put(k, v)
+                if (k == "size") c.remove("sz0")
             }
             if (c.optDouble("dur", 0.0) < 0.2) c.put("dur", 0.2)
             if (type == "video" || type == "audio") clampMediaDur(c)
             tl.save(); refreshAll()
         }.setNegativeButton("Cancel", null).show()
     }
+
+
+    // ---------------------------------------------------------------- layers panel
+    private fun layerLabel(tr: JSONObject, c: JSONObject): String {
+        val n = c.optString("name")
+        if (n.isNotEmpty()) return n
+        return when (clipKind(tr, c)) { "text" -> c.optString("text").replace('\n', ' ').take(28); else -> c.optString("src").substringAfterLast('/').substringBeforeLast('.').take(28) }
+    }
+
+    private fun showLayers() {
+        val col = LinearLayout(this); col.orientation = LinearLayout.VERTICAL; col.setPadding(dp(8), dp(6), dp(8), dp(6))
+        val sv = ScrollView(this); sv.addView(col)
+        lateinit var dlg: AlertDialog
+        fun lb(text: String, on: Boolean, f: () -> Unit): TextView {
+            val t = TextView(this); t.text = text; t.textSize = 16f; t.gravity = Gravity.CENTER; t.setPadding(dp(8), dp(6), dp(8), dp(6))
+            t.setTextColor(if (on) Color.WHITE else 0xFF6B7280.toInt()); t.minWidth = dp(40); t.setOnClickListener { f() }; return t
+        }
+        fun rename(cur: String, apply: (String) -> Unit) {
+            val e = EditText(this); e.setText(cur); e.setSingleLine(true)
+            AlertDialog.Builder(this).setTitle("Rename").setView(e).setPositiveButton("OK") { _, _ -> tl.snapshot(); apply(e.text.toString().trim()); tl.save(); refreshAll() ; showLayersRefresh?.invoke() }.setNegativeButton("Cancel", null).show()
+        }
+        fun rebuild() {
+            col.removeAllViews()
+            val a = tl.tracks()
+            for (i in 0 until a.length()) {
+                val tr = a.getJSONObject(i)
+                val head = LinearLayout(this); head.orientation = LinearLayout.HORIZONTAL; head.gravity = Gravity.CENTER_VERTICAL
+                head.setBackgroundColor(0xFF262B35.toInt()); head.setPadding(dp(6), dp(2), dp(4), dp(2))
+                val ic = TextView(this); ic.text = when (tr.optString("type")) { "video" -> "\u25B6"; "image" -> "\u25A3"; "text" -> "T"; else -> "\u266A" }
+                ic.setTextColor(Color.WHITE); ic.setPadding(dp(4), 0, dp(8), 0); head.addView(ic)
+                val nm = TextView(this); nm.text = tr.optString("name"); nm.textSize = 14f; nm.setTypeface(null, Typeface.BOLD); nm.setTextColor(C_TXT); nm.setSingleLine(true)
+                nm.setOnClickListener { rename(tr.optString("name")) { tr.put("name", it.ifEmpty { tr.optString("name") }) } }
+                head.addView(nm, LinearLayout.LayoutParams(0, -2, 1f))
+                head.addView(lb(if (tr.optBoolean("hidden")) "\u2014" else "\uD83D\uDC41", !tr.optBoolean("hidden")) { tl.snapshot(); tr.put("hidden", !tr.optBoolean("hidden")); tl.save(); refreshAll(); rebuild() })
+                head.addView(lb(if (tr.optBoolean("locked")) "\uD83D\uDD12" else "\uD83D\uDD13", tr.optBoolean("locked")) { tl.snapshot(); tr.put("locked", !tr.optBoolean("locked")); tl.save(); refreshAll(); rebuild() })
+                head.addView(lb("S", tr.optBoolean("solo")) { tl.snapshot(); tr.put("solo", !tr.optBoolean("solo")); tl.save(); refreshAll(); rebuild() })
+                head.addView(lb(if (tr.optBoolean("muted")) "\uD83D\uDD07" else "\uD83D\uDD0A", !tr.optBoolean("muted")) { tl.snapshot(); tr.put("muted", !tr.optBoolean("muted")); tl.save(); refreshAll(); rebuild() })
+                fun moveTrack(dir: Int) {
+                    val j = i + dir
+                    if (j < 0 || j >= a.length() || a.getJSONObject(j).optString("type") != tr.optString("type")) { Toast.makeText(this, "Tracks of different kinds keep their fixed order (text above images above video)", Toast.LENGTH_SHORT).show(); return }
+                    tl.snapshot(); val o = a.getJSONObject(j); a.put(j, tr); a.put(i, o); tl.save(); refreshAll(); rebuild()
+                }
+                head.addView(lb("\u25B2", true) { moveTrack(-1) }); head.addView(lb("\u25BC", true) { moveTrack(1) })
+                col.addView(head, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(8) })
+                val cs = tr.getJSONArray("clips")
+                for (j in 0 until cs.length()) {
+                    val c = cs.getJSONObject(j)
+                    val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL; row.setPadding(dp(18), 0, dp(4), 0)
+                    val l = TextView(this); l.text = layerLabel(tr, c) + "  " + "%.1f".format(c.optDouble("start", 0.0)) + "s"; l.textSize = 13f; l.setSingleLine(true)
+                    l.setTextColor(if (c.optBoolean("hidden")) 0xFF6B7280.toInt() else C_TXT)
+                    l.setOnClickListener { timelineView.selClip = c.optString("id"); timelineView.selTrack = tr.optString("id"); onSelect(); dlg.dismiss() }
+                    l.setOnLongClickListener { rename(c.optString("name")) { v -> if (v.isEmpty()) c.remove("name") else c.put("name", v) }; true }
+                    row.addView(l, LinearLayout.LayoutParams(0, -2, 1f))
+                    row.addView(lb(if (c.optBoolean("hidden")) "\u2014" else "\uD83D\uDC41", !c.optBoolean("hidden")) { tl.snapshot(); c.put("hidden", !c.optBoolean("hidden")); tl.save(); refreshAll(); rebuild() })
+                    row.addView(lb(if (c.optBoolean("locked")) "\uD83D\uDD12" else "\uD83D\uDD13", c.optBoolean("locked")) { tl.snapshot(); c.put("locked", !c.optBoolean("locked")); tl.save(); refreshAll(); rebuild() })
+                    row.addView(lb("\u25B2", true) { tl.snapshot(); c.put("layer", Math.min(9, c.optInt("layer", 0) + 1)); tl.save(); refreshAll(); rebuild() })
+                    row.addView(lb("\u25BC", true) { tl.snapshot(); c.put("layer", Math.max(-9, c.optInt("layer", 0) - 1)); tl.save(); refreshAll(); rebuild() })
+                    col.addView(row)
+                }
+                if (cs.length() == 0) { val e = TextView(this); e.text = "  (empty)"; e.textSize = 12f; e.setTextColor(C_DIM); col.addView(e) }
+            }
+        }
+        showLayersRefresh = { rebuild() }
+        rebuild()
+        dlg = AlertDialog.Builder(this).setTitle("Layers  (tap name = jump, long-press clip = rename)").setView(sv).setPositiveButton("Close", null).create()
+        dlg.show()
+    }
+    private var showLayersRefresh: (() -> Unit)? = null
 
     // ---------------------------------------------------------------- media picking
     private fun pick(kind: String) {
