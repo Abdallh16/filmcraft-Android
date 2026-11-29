@@ -154,7 +154,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                 rect.set(Math.max(x0, labelW), top + 4 * d, x1, top + rowH - 4 * d)
                 val kind = clipKind(tr, cl)
                 paint.color = colorFor(kind)
-                paint.alpha = if (tr.optBoolean("muted", false)) 90 else 255
+                paint.alpha = if (tr.optBoolean("muted", false) || tr.optBoolean("hidden", false) || cl.optBoolean("hidden", false)) 90 else 255
                 c.drawRoundRect(rect, 6 * d, 6 * d, paint)
                 paint.alpha = 255
                 // thumbnail strip for image and video clips
@@ -209,7 +209,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                 c.clipRect(rect.left + 12 * d, rect.top, rect.right - 12 * d, rect.bottom)
                 val label = when (kind) {
                     "text" -> cl.optString("text").replace('\n', ' ')
-                    else -> cl.optString("src").substringAfterLast('/')
+                    else -> cl.optString("name").ifEmpty { cl.optString("src").substringAfterLast('/') }
                 }
                 val extra = if (kind == "video" && cl.optDouble("speed", 1.0) != 1.0) " ${cl.optDouble("speed")}x" else ""
                 val lh = 16 * d
@@ -333,7 +333,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                         origIn = cl.optDouble("in", 0.0)
                         val x0 = xOf(origStart)
                         val x1 = xOf(origStart + origDur)
-                        mode = if (e.x <= x0 + handleW) Mode.TRIM_L else if (e.x >= x1 - handleW) Mode.TRIM_R else Mode.MOVE
+                        mode = if (cl.optBoolean("locked", false) || tl.tracks().getJSONObject(row).optBoolean("locked", false)) Mode.NONE else if (e.x <= x0 + handleW) Mode.TRIM_L else if (e.x >= x1 - handleW) Mode.TRIM_R else Mode.MOVE
                         cb.onSelect()
                         parent?.requestDisallowInterceptTouchEvent(true)
                     } else {
