@@ -220,6 +220,8 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         tbtn("+ Audio") { pick("audio") }
         tbtn("+ Track") { trackTypeMenu() }
         tbtn("✎ Edit") { editSelected() }
+        tbtn("◆ Key") { keyframeDialog() }
+        tbtn("⧉ Copy") { duplicateSelected() }
         tbtn("✂ Split") { splitSelected() }
         tbtn("🗑 Delete") { deleteSelected() }
         tbtn("🔇 Mute track") { toggleMute() }
@@ -228,6 +230,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         hs.addView(tb)
         tp.addView(hs)
         timelineView = TimelineView(this, tl, this)
+        timelineView.projectDir = project.dir
         val tsv = ScrollView(this)
         tsv.addView(timelineView)
         tp.addView(tsv, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -426,6 +429,49 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         if (n == null) Toast.makeText(this, "Move the playhead inside the clip", Toast.LENGTH_SHORT).show() else refreshAll()
     }
 
+    private fun duplicateSelected() {
+        val id = timelineView.selClip ?: run { Toast.makeText(this, "Select a clip first", Toast.LENGTH_SHORT).show(); return }
+        selectLastAdded(tl.tool("duplicate_clip", JSONObject().put("id", id))); refreshAll()
+    }
+
+    /** Adds a keyframe for x, y, scale, rot and opacity at the playhead, using the clip's current values. */
+    private fun keyframeDialog() {
+        val p = selected() ?: run { Toast.makeText(this, "Select a clip first", Toast.LENGTH_SHORT).show(); return }
+        val c = p.second
+        val u = curT - c.optDouble("start", 0.0)
+        if (u < 0 || u > c.optDouble("dur", 0.0)) { Toast.makeText(this, "Move the playhead inside the clip", Toast.LENGTH_SHORT).show(); return }
+        val col = LinearLayout(this); col.orientation = LinearLayout.VERTICAL; col.setPadding(dp(16), dp(8), dp(16), dp(8))
+        val defs = linkedMapOf("x" to 0.5, "y" to 0.5, "scale" to 1.0, "rot" to 0.0, "opacity" to 1.0)
+        val fields = LinkedHashMap<String, EditText>()
+        for ((k, d) in defs) {
+            val tv = TextView(this); tv.text = "$k (blank = leave alone)"; tv.textSize = 12f; col.addView(tv)
+            val e = EditText(this); e.setSingleLine(true)
+            e.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
+            val cur = kfValue(c, k, u) ?: (if (c.has(k)) c.optDouble(k) else d)
+            e.setText(cur.toString()); col.addView(e); fields[k] = e
+        }
+        val ease = arrayOf("inout", "in", "out", "linear", "hold")
+        AlertDialog.Builder(this).setTitle("Keyframe at %.2fs".format(u)).setView(ScrollView(this).also { it.addView(col) })
+            .setPositiveButton("Add") { _, _ ->
+                tl.snapshot()
+                val kf = c.optJSONObject("kf") ?: JSONObject()
+                for ((k, e) in fields) {
+                    val v = e.text.toString().toDoubleOrNull() ?: continue
+                    val old = kf.optJSONArray(k) ?: org.json.JSONArray()
+                    val list = ArrayList<JSONObject>()
+                    // first keyframe of a property also pins the current value at the clip start so the move begins there
+                    for (i in 0 until old.length()) { val o = old.getJSONObject(i); if (Math.abs(o.optDouble("t") - u) > 0.04) list.add(o) }
+                    if (list.isEmpty() && u > 0.05) list.add(JSONObject().put("t", 0.0).put("v", if (c.has(k)) c.optDouble(k) else defs[k]!!).put("e", "inout"))
+                    list.add(JSONObject().put("t", Math.round(u * 100) / 100.0).put("v", v).put("e", "inout"))
+                    list.sortBy { it.optDouble("t") }
+                    kf.put(k, org.json.JSONArray(list))
+                }
+                c.put("kf", kf); tl.save(); refreshAll()
+            }
+            .setNeutralButton("Clear all") { _, _ -> tl.snapshot(); c.remove("kf"); tl.save(); refreshAll() }
+            .setNegativeButton("Cancel", null).show()
+    }
+
     private fun toggleMute() {
         val tid = timelineView.selTrack ?: run { Toast.makeText(this, "Tap a track name first", Toast.LENGTH_SHORT).show(); return }
         val t = tl.track(tid) ?: return
@@ -455,7 +501,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     private fun editSelected() {
         val p = selected() ?: run { Toast.makeText(this, "Select a clip first", Toast.LENGTH_SHORT).show(); return }
         val c = p.second
-        val type = p.first.optString("type")
+        val type = clipKind(p.first, c)
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(16), dp(8), dp(16), dp(8))
@@ -468,10 +514,14 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             if (multiline) { e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE } else e.setSingleLine(true)
             col.addView(e); fields[key] = e
         }
-        if (type == "text") { field("text", "Text", true); field("size", "Size (px)"); field("color", "Color (#rrggbb)"); field("bg", "Background (#aarrggbb, optional)"); field("y", "Vertical position 0-1") }
-        if (type == "image" || type == "video") field("fit", "Fit: cover or contain")
-        if (type == "video" || type == "audio") field("volume", "Volume 0-1")
+        if (type == "text") { field("text", "Text", true); field("size", "Size (px)"); field("color", "Color (#rrggbb)"); field("bg", "Background (#aarrggbb, optional)"); field("stroke", "Outline width (px)"); field("strokeColor", "Outline color"); field("align", "Align: left, center, right"); field("y", "Vertical position 0-1") }
+        if (type == "image") { field("fit", "Fit: cover (crop) or contain"); field("kbz0", "Ken-burns zoom start (1 = none)"); field("kbz1", "Ken-burns zoom end (e.g. 1.2)"); field("kbx0", "Pan x start (-0.1..0.1)"); field("kbx1", "Pan x end"); field("kby0", "Pan y start"); field("kby1", "Pan y end") }
+        if (type == "video") { field("in", "Trim: start inside the file (s)"); field("speed", "Speed 0.25-4"); field("volume", "Volume 0-1"); field("fit", "Fit: cover or contain") }
+        if (type == "audio") { field("in", "Start inside the file (s)"); field("volume", "Volume 0-1") }
+        field("rot", "Rotation (degrees)"); field("opacity", "Opacity 0-1")
         field("anim", "Animation: none, fade, zoom, slide-up, slide-left, pop")
+        field("trans", "Transition in: none, fade, slide-left, slide-right, slide-up, slide-down, zoom-in, zoom-out, wipe-right, wipe-left, wipe-down, wipe-up, circle"); field("transDur", "Transition seconds")
+        if (type != "audio") { field("filter", "Filter: none, bw, warm, cool, vivid, fade, cinema, sepia"); field("bright", "Brightness -1..1"); field("contrast", "Contrast 0..2 (1 = normal)"); field("sat", "Saturation 0..2 (1 = normal)") }
         field("start", "Start (s)"); field("dur", "Duration (s)")
         val sv = ScrollView(this); sv.addView(col)
         AlertDialog.Builder(this).setTitle("Edit clip").setView(sv).setPositiveButton("Save") { _, _ ->
@@ -479,10 +529,11 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             for ((k, e) in fields) {
                 val v = e.text.toString().trim()
                 if (v.isEmpty()) { if (k == "bg") c.remove("bg"); continue }
-                val numeric = k in listOf("size", "y", "volume", "start", "dur")
+                val numeric = k in listOf("size", "y", "volume", "start", "dur", "in", "speed", "kbz0", "kbz1", "kbx0", "kbx1", "kby0", "kby1", "rot", "opacity", "transDur", "bright", "contrast", "sat", "stroke")
                 if (numeric) { val d = v.toDoubleOrNull(); if (d != null) c.put(k, d) } else c.put(k, v)
             }
             if (c.optDouble("dur", 0.0) < 0.2) c.put("dur", 0.2)
+            if (type == "video" || type == "audio") clampMediaDur(c)
             tl.save(); refreshAll()
         }.setNegativeButton("Cancel", null).show()
     }
@@ -530,11 +581,11 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                 for (src in added) {
                     val f = project.resolve(src) ?: continue
                     val mi = Media.info(f)
-                    val a = JSONObject().put("track", kind).put("src", src).put("start", start)
+                    val a = JSONObject().put("track", kind).put("kind", kind).put("src", src).put("start", start)
                     val dur = mi.optDouble("duration", 0.0)
                     if (dur > 0) { a.put("srcDur", dur); a.put("dur", dur) } else a.put("dur", 3.0)
                     if (mi.optBoolean("hasAudio", false)) a.put("hasAudio", true)
-                    if (kind == "image") a.put("anim", "zoom")
+                    if (kind == "image") { a.put("kbz0", 1.0); a.put("kbz1", 1.12) }
                     val r = tl.tool("add_clip", a)
                     selectLastAdded(r)
                     start += a.optDouble("dur", 3.0)
@@ -587,6 +638,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         }
         val sentAdded = ArrayList(pendingAdded)
         pendingAdded.clear()
+        val resume = retryText != null && agent.canResume()
         if (retryText == null) { input.setText(""); addBubble("user", text) }
         busy = true
         sendBtn.alpha = 0.5f
@@ -594,7 +646,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         waiting = w
         Thread {
             try {
-                val reply = agent.send(msg)
+                val reply = if (resume) agent.resume() else agent.send(msg)
                 runOnUiThread {
                     chatList.removeView(w)
                     if (reply.isNotEmpty()) addBubble("assistant", reply)
@@ -605,9 +657,9 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                     chatList.removeView(w)
                     val timeout = e is java.net.SocketTimeoutException || (e.message ?: "").contains("timeout", true)
                     val ar = if (timeout) "انتهت مهلة الاتصال بالنموذج. تأكد من الإنترنت أو جرّب نموذجاً أسرع، ثم اضغط إعادة المحاولة. المشروع محفوظ."
+                    else if (e is HttpStatusException && e.code == 429) "المزوّد يحدّ عدد الطلبات (429). انتظر قليلاً ثم اضغط إعادة المحاولة، سيكمل من حيث توقف دون تكرار."
                     else "حدث خطأ في الاتصال بالنموذج. المشروع محفوظ."
                     addActionBubble("$ar\n(${e.javaClass.simpleName}: ${e.message})", "إعادة المحاولة / Retry" to { onSend(text) })
-                    if (input.text.isNullOrEmpty()) input.setText(text)
                 }
             } finally {
                 runOnUiThread { busy = false; sendBtn.alpha = 1f; waiting = null }
@@ -655,6 +707,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                 val cs = tr.getJSONArray("clips")
                 for (j in 0 until cs.length()) {
                     val c = cs.getJSONObject(j)
+                    if (clipKind(tr, c) == "image" || c.optDouble("speed", 1.0) != 1.0) continue
                     val f = project.resolve(c.optString("src")) ?: continue
                     if (!f.exists()) continue
                     if (type == "video" && !c.optBoolean("hasAudio", false)) continue
