@@ -63,8 +63,12 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     private lateinit var playBtn: TextView
     private lateinit var seek: SeekBar
     private lateinit var timeLabel: TextView
-    private lateinit var tabChat: TextView
-    private lateinit var tabTimeline: TextView
+    private lateinit var overlay: PreviewOverlay
+    private lateinit var tabChat: LinearLayout
+    private lateinit var tabTimeline: LinearLayout
+    private lateinit var toolsAdd: LinearLayout
+    private lateinit var toolsClip: LinearLayout
+    private var onTimelineTab = false
     private lateinit var undoBtn: TextView
     private lateinit var redoBtn: TextView
     private lateinit var exportBtn: TextView
@@ -77,7 +81,12 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     private var lastUserText = ""
     private var pickKind = ""
     private val pendingAdded = ArrayList<String>()
-    private val ACCENT = 0xFF2563EB.toInt()
+    private val ACCENT = 0xFF3B82F6.toInt()
+    private val C_BG = 0xFF0E1014.toInt()
+    private val C_BAR = 0xFF15181E.toInt()
+    private val C_CARD = 0xFF1E222B.toInt()
+    private val C_TXT = 0xFFE5E7EB.toInt()
+    private val C_DIM = 0xFF8B93A1.toInt()
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -85,7 +94,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         val g = GradientDrawable(); g.setColor(color); g.cornerRadius = dp(radius).toFloat(); return g
     }
 
-    private fun chip(label: String, fill: Int = 0xFFE5E7EB.toInt(), textColor: Int = 0xFF111827.toInt(), f: () -> Unit): TextView {
+    private fun chip(label: String, fill: Int = 0xFF262B35.toInt(), textColor: Int = 0xFFE5E7EB.toInt(), f: () -> Unit): TextView {
         val t = TextView(this)
         t.text = label; t.textSize = 13f; t.setTextColor(textColor); t.gravity = Gravity.CENTER
         t.setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -122,7 +131,21 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         if (intent?.getBooleanExtra("open_debug", false) == true) showDebug()
         val crash = CrashLog.take(this)
         if (crash != null) showCrash(crash)
+        if (agent.unfinished() && !Session.busy) Session.main.postDelayed({ autoResume("restart") }, 1500)
         if (prefs.apiKey.isEmpty() || prefs.model.isEmpty()) addBubble("tool", "افتح ⋯ ثم الإعدادات لإدخال الرابط والمفتاح والنموذج.\nOpen ⋯ > Settings to set base URL, key and model.")
+    }
+
+    private var autoCount = -1
+    private var autoTries = 0
+    /** Continues an interrupted request by itself (network back, app restarted). Gives up after 3 tries that made no progress. */
+    fun autoResume(why: String) {
+        if (Session.busy || !agent.unfinished() || prefs.apiKey.isEmpty() || prefs.model.isEmpty() || Session.ui !== this) return
+        val c = agent.journal.count()
+        if (c == autoCount) autoTries++ else { autoTries = 0; autoCount = c }
+        if (autoTries >= 3) { DebugLog.log("auto resume gave up (no progress)"); return }
+        DebugLog.log("auto resume ($why) after $c steps")
+        addBubble("tool", "\u21BB \u0627\u0633\u062A\u0643\u0645\u0627\u0644 \u0627\u0644\u0639\u0645\u0644 \u062A\u0644\u0642\u0627\u0626\u064A\u0627\u064B / Resuming automatically ($why), $c steps already done")
+        onSend(agent.journal.goal)
     }
 
     override fun onResume() { super.onResume(); Session.foreground = true; preview.onResume() }
@@ -145,16 +168,16 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     private fun buildUi() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(0xFFF3F4F6.toInt())
+        root.setBackgroundColor(C_BG)
 
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
         bar.setPadding(dp(12), dp(6), dp(12), dp(6))
-        bar.setBackgroundColor(Color.WHITE)
+        bar.setBackgroundColor(C_BAR)
         val title = TextView(this)
         title.text = "ReelCode"; title.textSize = 19f; title.setTypeface(null, Typeface.BOLD)
-        title.setSingleLine(true); title.setTextColor(0xFF111827.toInt())
+        title.setSingleLine(true); title.setTextColor(C_TXT)
         bar.addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         undoBtn = chip("↶") { doUndo() }
         bar.addView(undoBtn)
@@ -171,6 +194,11 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         previewBox.setBackgroundColor(Color.BLACK)
         preview = PreviewView(this, project.dir) { msg -> toastErr(msg) }
         previewBox.addView(preview, FrameLayout.LayoutParams(dp(100), dp(100), Gravity.CENTER))
+        overlay = PreviewOverlay(this, tl, { curT }, { timelineView.selClip },
+            { id -> pickFromPreview(id) },
+            { preview.setProject(tl.root.toString()); timelineView.invalidate() },
+            { tl.save(); refreshAll() })
+        previewBox.addView(overlay, FrameLayout.LayoutParams(dp(100), dp(100), Gravity.CENTER))
         previewBox.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitPreview() }
         root.addView(previewBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 5f))
 
@@ -178,7 +206,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         tr.orientation = LinearLayout.HORIZONTAL
         tr.gravity = Gravity.CENTER_VERTICAL
         tr.setPadding(dp(10), dp(4), dp(10), dp(4))
-        tr.setBackgroundColor(Color.WHITE)
+        tr.setBackgroundColor(C_BAR)
         playBtn = chip("▶", ACCENT, Color.WHITE) { togglePlay() }
         tr.addView(playBtn, LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.WRAP_CONTENT))
         seek = SeekBar(this)
@@ -192,18 +220,9 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         })
         tr.addView(seek, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         timeLabel = TextView(this)
-        timeLabel.textSize = 12f; timeLabel.setTextColor(0xFF374151.toInt()); timeLabel.text = "0:00.0 / 0:00.0"
+        timeLabel.textSize = 12f; timeLabel.setTextColor(C_DIM); timeLabel.text = "0:00.0 / 0:00.0"
         tr.addView(timeLabel)
         root.addView(tr)
-
-        val tabs = LinearLayout(this)
-        tabs.orientation = LinearLayout.HORIZONTAL
-        tabs.setPadding(dp(8), dp(4), dp(8), dp(4))
-        tabChat = chip("Chat") { showTab(true) }
-        tabTimeline = chip("Timeline") { showTab(false) }
-        tabs.addView(tabChat, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).also { it.rightMargin = dp(4) })
-        tabs.addView(tabTimeline, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).also { it.leftMargin = dp(4) })
-        root.addView(tabs)
 
         val content = FrameLayout(this)
         // chat pane
@@ -217,34 +236,12 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         // timeline pane
         val tp = LinearLayout(this)
         tp.orientation = LinearLayout.VERTICAL
-        val hs = HorizontalScrollView(this)
-        hs.isHorizontalScrollBarEnabled = false
-        val tb = LinearLayout(this)
-        tb.orientation = LinearLayout.HORIZONTAL
-        tb.setPadding(dp(6), dp(4), dp(6), dp(4))
-        fun tbtn(label: String, f: () -> Unit) {
-            tb.addView(chip(label, 0xFFFFFFFF.toInt()) { f() }, LinearLayout.LayoutParams(-2, -2).also { it.rightMargin = dp(6) })
-        }
-        tbtn("+ Video") { pick("video") }
-        tbtn("+ Image") { pick("image") }
-        tbtn("+ Text") { addTextDialog() }
-        tbtn("+ Audio") { pick("audio") }
-        tbtn("+ Track") { trackTypeMenu() }
-        tbtn("✎ Edit") { editSelected() }
-        tbtn("◆ Key") { keyframeDialog() }
-        tbtn("⧉ Copy") { duplicateSelected() }
-        tbtn("✂ Split") { splitSelected() }
-        tbtn("🗑 Delete") { deleteSelected() }
-        tbtn("🔇 Mute track") { toggleMute() }
-        tbtn("−") { timelineView.pps = Math.max(20f, timelineView.pps / 1.4f); timelineView.invalidate() }
-        tbtn("+") { timelineView.pps = Math.min(400f, timelineView.pps * 1.4f); timelineView.invalidate() }
-        hs.addView(tb)
-        tp.addView(hs)
         timelineView = TimelineView(this, tl, this)
         timelineView.projectDir = project.dir
         val tsv = ScrollView(this)
         tsv.addView(timelineView)
         tp.addView(tsv, LinearLayout.LayoutParams(-1, 0, 1f))
+        tp.setBackgroundColor(C_BG)
         timelinePane = tp
         content.addView(timelinePane, FrameLayout.LayoutParams(-1, -1))
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 4f))
@@ -253,12 +250,12 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
         row.setPadding(dp(8), dp(4), dp(8), dp(6))
-        row.setBackgroundColor(Color.WHITE)
+        row.setBackgroundColor(C_BAR)
         input = EditText(this)
         input.hint = "اكتب للوكيل ماذا تريد... / Tell the agent..."
         input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         input.maxLines = 4
-        input.textSize = 15f
+        input.textSize = 15f; input.setTextColor(C_TXT); input.setHintTextColor(C_DIM); input.background = bg(C_CARD, 20); input.setPadding(dp(14), dp(8), dp(14), dp(8))
         row.addView(input, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val attach = chip("📎") {}
         attach.setOnClickListener {
@@ -272,19 +269,52 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         row.addView(sendBtn, LinearLayout.LayoutParams(-2, -2).also { it.leftMargin = dp(6) })
         inputRow = row
         root.addView(row)
+        // bottom toolbar: navigation on the left, tools (or clip actions when a clip is selected) scrolling on the right
+        val bottom = LinearLayout(this)
+        bottom.orientation = LinearLayout.HORIZONTAL
+        bottom.setBackgroundColor(C_BAR)
+        tabChat = tool("\uD83D\uDCAC", "Chat") { showTab(true) }
+        tabTimeline = tool("\uD83C\uDF9E", "Timeline") { showTab(false) }
+        bottom.addView(tabChat); bottom.addView(tabTimeline)
+        val sep = View(this); sep.setBackgroundColor(0xFF2A2F3A.toInt())
+        bottom.addView(sep, LinearLayout.LayoutParams(dp(1), dp(34)).also { it.gravity = Gravity.CENTER_VERTICAL; it.leftMargin = dp(4); it.rightMargin = dp(4) })
+        val hs = HorizontalScrollView(this)
+        hs.isHorizontalScrollBarEnabled = false
+        val holder = FrameLayout(this)
+        toolsAdd = toolRow(); toolsClip = toolRow()
+        toolsAdd.addView(tool("\uD83C\uDFAC", "Video") { pick("video") })
+        toolsAdd.addView(tool("\uD83D\uDDBC", "Image") { pick("image") })
+        toolsAdd.addView(tool("T", "Text") { addTextDialog() })
+        toolsAdd.addView(tool("\u266A", "Audio") { pick("audio") })
+        toolsAdd.addView(tool("\u2630", "Track") { trackTypeMenu() })
+        toolsAdd.addView(tool("\uD83D\uDD07", "Mute") { toggleMute() })
+        toolsAdd.addView(tool("\u2796", "Zoom -") { timelineView.pps = Math.max(20f, timelineView.pps / 1.4f); timelineView.invalidate() })
+        toolsAdd.addView(tool("\u2795", "Zoom +") { timelineView.pps = Math.min(400f, timelineView.pps * 1.4f); timelineView.invalidate() })
+        toolsClip.addView(tool("\u270E", "Edit") { editSelected() })
+        toolsClip.addView(tool("\u2702", "Split") { splitSelected() })
+        toolsClip.addView(tool("\u29C9", "Duplicate") { duplicateSelected() })
+        toolsClip.addView(tool("\u25C6", "Keyframe") { keyframeDialog() })
+        toolsClip.addView(tool("\uD83D\uDDD1", "Delete") { deleteSelected() })
+        toolsClip.addView(tool("\u2715", "Done") { timelineView.selClip = null; timelineView.invalidate(); updateTools() })
+        holder.addView(toolsAdd); holder.addView(toolsClip)
+        hs.addView(holder)
+        bottom.addView(hs, LinearLayout.LayoutParams(0, -2, 1f))
+        root.addView(bottom)
         setContentView(root)
         showTab(true)
     }
 
     private fun showTab(chat: Boolean) {
+        onTimelineTab = !chat
         chatPane.visibility = if (chat) View.VISIBLE else View.GONE
         inputRow.visibility = if (chat) View.VISIBLE else View.GONE
         timelinePane.visibility = if (chat) View.GONE else View.VISIBLE
-        tabChat.background = bg(if (chat) ACCENT else 0xFFE5E7EB.toInt(), 18)
-        tabChat.setTextColor(if (chat) Color.WHITE else 0xFF111827.toInt())
-        tabTimeline.background = bg(if (!chat) ACCENT else 0xFFE5E7EB.toInt(), 18)
-        tabTimeline.setTextColor(if (!chat) Color.WHITE else 0xFF111827.toInt())
+        for ((v, on) in listOf(tabChat to chat, tabTimeline to !chat)) {
+            (v.getChildAt(0) as TextView).setTextColor(if (on) ACCENT else C_TXT)
+            (v.getChildAt(1) as TextView).setTextColor(if (on) ACCENT else C_DIM)
+        }
         if (!chat) timelineView.invalidate()
+        updateTools()
     }
 
     private fun showMenu(anchor: View) {
@@ -312,6 +342,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
 
     /** Cancel any running agent turn and clear all in-flight state (used by clear chat / new project). */
     private fun resetTurn() {
+        agent.journal.finish()
         if (Session.busy) { Session.gen++; agent.cancel(); Session.busy = false; Notif.end(Session.app) }
         waiting?.let { chatList.removeView(it) }
         waiting = null
@@ -362,6 +393,28 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         }.setNegativeButton("Cancel", null).show()
     }
 
+    /** One bottom-toolbar button: big icon over a short label, at least 58dp wide for easy touch. */
+    private fun tool(icon: String, label: String, f: () -> Unit): LinearLayout {
+        val b = LinearLayout(this)
+        b.orientation = LinearLayout.VERTICAL; b.gravity = Gravity.CENTER
+        b.setPadding(dp(6), dp(5), dp(6), dp(4))
+        val i = TextView(this); i.text = icon; i.textSize = 19f; i.gravity = Gravity.CENTER; i.setTextColor(C_TXT)
+        val l = TextView(this); l.text = label; l.textSize = 10f; l.gravity = Gravity.CENTER; l.setTextColor(C_DIM); l.setSingleLine(true)
+        b.addView(i); b.addView(l)
+        b.minimumWidth = dp(58)
+        b.setOnClickListener { f() }
+        return b
+    }
+
+    private fun toolRow(): LinearLayout { val r = LinearLayout(this); r.orientation = LinearLayout.HORIZONTAL; r.gravity = Gravity.CENTER_VERTICAL; return r }
+
+    private fun updateTools() {
+        if (!::toolsClip.isInitialized || !::timelineView.isInitialized) return
+        val sel = onTimelineTab && timelineView.selClip != null
+        toolsClip.visibility = if (sel) View.VISIBLE else View.GONE
+        toolsAdd.visibility = if (sel) View.GONE else View.VISIBLE
+    }
+
     private fun addBubble(role: String, text: String): TextView {
         val tv = TextView(this)
         tv.text = text
@@ -372,10 +425,10 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         lp.topMargin = dp(6)
         lp.leftMargin = dp(4); lp.rightMargin = dp(4)
         when (role) {
-            "user" -> { tv.background = bg(0xFFDBEAFE.toInt(), 14); lp.gravity = Gravity.END; tv.textSize = 15f; tv.setTextColor(0xFF111827.toInt()); lp.leftMargin = dp(48) }
-            "assistant" -> { tv.background = bg(Color.WHITE, 14); lp.gravity = Gravity.START; tv.textSize = 15f; tv.setTextColor(0xFF111827.toInt()); lp.rightMargin = dp(48) }
-            "error" -> { tv.background = bg(0xFFFEE2E2.toInt(), 12); tv.textSize = 13f; tv.setTextColor(0xFF991B1B.toInt()) }
-            else -> { tv.textSize = 12f; tv.setTextColor(0xFF6B7280.toInt()) }
+            "user" -> { tv.background = bg(0xFF2B4A8B.toInt(), 16); lp.gravity = Gravity.END; tv.textSize = 15f; tv.setTextColor(Color.WHITE); lp.leftMargin = dp(48) }
+            "assistant" -> { tv.background = bg(C_CARD, 16); lp.gravity = Gravity.START; tv.textSize = 15f; tv.setTextColor(C_TXT); lp.rightMargin = dp(48) }
+            "error" -> { tv.background = bg(0xFF3B1A1A.toInt(), 12); tv.textSize = 13f; tv.setTextColor(0xFFFCA5A5.toInt()) }
+            else -> { tv.textSize = 12f; tv.setTextColor(C_DIM) }
         }
         chatList.addView(tv, lp)
         chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
@@ -386,13 +439,13 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
         box.setPadding(dp(12), dp(8), dp(12), dp(8))
-        box.background = bg(0xFFDCFCE7.toInt(), 12)
+        box.background = bg(0xFF14301F.toInt(), 12)
         val tv = TextView(this)
-        tv.text = text; tv.textSize = 13f; tv.setTextColor(0xFF14532D.toInt()); tv.setTextIsSelectable(true)
+        tv.text = text; tv.textSize = 13f; tv.setTextColor(0xFFBBF7D0.toInt()); tv.setTextIsSelectable(true)
         box.addView(tv)
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
-        for ((label, f) in actions) row.addView(chip(label, Color.WHITE) { f() }, LinearLayout.LayoutParams(-2, -2).also { it.topMargin = dp(6); it.rightMargin = dp(6) })
+        for ((label, f) in actions) row.addView(chip(label) { f() }, LinearLayout.LayoutParams(-2, -2).also { it.topMargin = dp(6); it.rightMargin = dp(6) })
         box.addView(row)
         chatList.addView(box, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(6) })
         chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
@@ -410,7 +463,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         var h = (bw / ar).toInt()
         if (h > bh) { h = bh; w = (bh * ar).toInt() }
         val lp = preview.layoutParams as FrameLayout.LayoutParams
-        if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; lp.gravity = Gravity.CENTER; preview.layoutParams = lp }
+        if (lp.width != w || lp.height != h) { lp.width = w; lp.height = h; lp.gravity = Gravity.CENTER; preview.layoutParams = lp; overlay.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER) }
     }
 
     private fun fmt(t: Double): String { val m = (t / 60).toInt(); return "%d:%04.1f".format(m, t - m * 60) }
@@ -423,6 +476,8 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         timelineView.invalidate()
         undoBtn.alpha = if (tl.canUndo()) 1f else 0.4f
         redoBtn.alpha = if (tl.canRedo()) 1f else 0.4f
+        updateTools()
+        if (::overlay.isInitialized) overlay.invalidate()
     }
 
     private fun refreshTime() {
@@ -430,6 +485,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         timeLabel.text = fmt(curT) + " / " + fmt(d)
         seek.progress = if (d > 0) Math.min(1000, (curT / d * 1000).toInt()) else 0
         timelineView.playhead = curT
+        if (::overlay.isInitialized) overlay.invalidate()
     }
 
     private fun seekTo(t: Double) {
@@ -468,7 +524,22 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
 
     // TimelineView callbacks
     override fun onSeek(t: Double) { stopPlayback(); curT = t; preview.showTime(t); refreshTime() }
-    override fun onSelect() { timelineView.invalidate() }
+    override fun onSelect() {
+        // selecting a clip jumps the playhead into it so the preview shows it right away
+        val p = selected()
+        if (p != null && !playing) {
+            val s = p.second.optDouble("start", 0.0); val e = s + p.second.optDouble("dur", 0.0)
+            if (curT < s || curT >= e) { curT = s + Math.min(0.05, p.second.optDouble("dur", 0.1) / 2); preview.showTime(curT); refreshTime() }
+        }
+        timelineView.invalidate(); overlay.invalidate(); updateTools()
+    }
+
+    /** A tap on the preview picked (or cleared) an element: mirror it in the timeline. */
+    private fun pickFromPreview(id: String?) {
+        timelineView.selClip = id
+        if (id != null) tl.findClip(id)?.first?.let { timelineView.selTrack = it.optString("id") }
+        timelineView.invalidate(); overlay.invalidate(); updateTools()
+    }
     override fun onCommit() { tl.save(); refreshAll() }
 
     // ---------------------------------------------------------------- timeline actions
@@ -717,7 +788,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
 
     private fun stopTurn() {
         Session.gen++
-        agent.cancel()
+        agent.cancel(); agent.journal.finish()
         Session.busy = false
         Notif.end(Session.app)
         waiting?.let { chatList.removeView(it) }
@@ -799,6 +870,8 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         }
         if (e is Agent.CancelledException) return
         DebugLog.log("turn error: ${e.javaClass.simpleName}: ${e.message}")
+        val netErr = (e is java.io.IOException && e !is HttpStatusException) || (e is HttpStatusException && (e.code == 429 || e.code >= 500 || e.code == 408))
+        agent.journal.interrupted((if (netErr) "net:" else "") + e.javaClass.simpleName + " " + (e.message ?: ""))
         pendingAdded.addAll(0, sentAdded)
         val timeout = e is java.net.SocketTimeoutException || (e.message ?: "").contains("timeout", true) || (e.message ?: "").contains("took longer")
         val ar = if (timeout) "انتهت مهلة الاتصال بالنموذج. تأكد من الإنترنت أو جرّب نموذجاً أسرع، ثم اضغط إعادة المحاولة. المشروع محفوظ."
@@ -841,6 +914,10 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                 stopPlayback()
                 result = tl.tool(name, args)
                 if (name != "get_timeline") refreshAll()
+                if (name.startsWith("add_") && result.startsWith("ok")) {
+                    // live view: jump the playhead to the new clip so the preview and timeline show it right away
+                    Regex("start ([0-9.]+)").find(result)?.groupValues?.get(1)?.toDoubleOrNull()?.let { s -> curT = s + 0.05; preview.showTime(curT); refreshTime(); timelineView.followPlayhead(); timelineView.invalidate() }
+                }
             } catch (e: Throwable) { result = "error: ${e.javaClass.simpleName}: ${e.message}" }
             latch.countDown()
         }
@@ -1022,16 +1099,17 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         val model = field("Model", prefs.model, false)
         val lim0 = prefs.limits(prefs.model)
         val limInfo = TextView(this); limInfo.textSize = 11f
-        limInfo.text = "Detected for this model: context ${lim0.ctx} tokens, max output ${lim0.out} tokens (from provider data, a built-in table, or learned from errors)."
+        limInfo.text = prefs.limitsInfo(prefs.model)
         col.addView(limInfo)
-        val ctxOv = field("Context length override (0 = automatic)", if (prefs.ctxOverride > 0) prefs.ctxOverride.toString() else "0", false)
-        val outOv = field("Max output tokens override (0 = automatic)", if (prefs.outOverride > 0) prefs.outOverride.toString() else "0", false)
+        val ctxOv = field("Context length override (leave empty = automatic)", if (prefs.ctxOverride > 0) prefs.ctxOverride.toString() else "", false)
+        val outOv = field("Max output tokens override (leave empty = automatic)", if (prefs.outOverride > 0) prefs.outOverride.toString() else "", false)
         val eff = field("Thinking: off, low, high, or auto (provider default). Low or off is faster for building videos.", prefs.effort, false)
         val sep = TextView(this); sep.text = "Free media sources (optional keys, typed here only). Openverse, Wikimedia and Iconify need no key."; sep.textSize = 12f; sep.setPadding(0, dp(12), 0, 0); col.addView(sep)
         val kPexels = field("Pexels API key (photos + videos)", prefs.keyOf("pexels"), true)
         val kPixabay = field("Pixabay API key (photos + videos)", prefs.keyOf("pixabay"), true)
         val kUnsplash = field("Unsplash Access Key (photos)", prefs.keyOf("unsplash"), true)
         val kFreesound = field("Freesound API key (sound effects + music)", prefs.keyOf("freesound"), true)
+        val kGiphy = field("Giphy API key (animated stickers/clips, \"Powered by GIPHY\")", prefs.keyOf("giphy"), true)
         val fetch = chip("Fetch models") {}
         fetch.setOnClickListener {
             prefs.baseUrl = base.text.toString(); prefs.apiKey = key.text.toString()
@@ -1044,7 +1122,9 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                         if (list.isEmpty()) { Toast.makeText(this, "No models returned", Toast.LENGTH_LONG).show(); return@runOnUiThread }
                         AlertDialog.Builder(this).setTitle("${list.size} models").setItems(list.toTypedArray()) { _, which ->
                             model.setText(list[which])
-                            Http.lastMeta[list[which]]?.let { prefs.learn(list[which], it.ctx, it.out); Toast.makeText(this, "Limits from provider: context ${it.ctx}, output ${it.out}", Toast.LENGTH_LONG).show() }
+                            val mt = Http.lastMeta[list[which]]
+                            if (mt != null && (mt.ctx > 0 || mt.out > 0)) prefs.learn(list[which], mt.ctx, mt.out)
+                            limInfo.text = prefs.limitsInfo(list[which])
                         }.show()
                     }
                 } catch (e: Throwable) {
@@ -1061,7 +1141,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                 prefs.outOverride = outOv.text.toString().trim().toIntOrNull() ?: 0
                 prefs.effort = eff.text.toString()
                 prefs.setKey("pexels", kPexels.text.toString()); prefs.setKey("pixabay", kPixabay.text.toString())
-                prefs.setKey("unsplash", kUnsplash.text.toString()); prefs.setKey("freesound", kFreesound.text.toString())
+                prefs.setKey("unsplash", kUnsplash.text.toString()); prefs.setKey("freesound", kFreesound.text.toString()); prefs.setKey("giphy", kGiphy.text.toString())
             }
             .setNegativeButton("Cancel", null).show()
     }
