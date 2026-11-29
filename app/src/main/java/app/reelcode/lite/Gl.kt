@@ -36,6 +36,33 @@ private fun clamp(v: Double, a: Double, b: Double) = Math.max(a, Math.min(b, v))
 private fun outCubic(x: Double) = 1 - Math.pow(1 - x, 3.0)
 private fun outBack(x: Double): Double { val c1 = 1.70158; val c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3.0) + c1 * Math.pow(x - 1, 2.0) }
 
+private fun ease(e: String, x: Double): Double = when (e) {
+    "in" -> x * x
+    "out" -> 1 - (1 - x) * (1 - x)
+    "inout" -> if (x < 0.5) 2 * x * x else 1 - 2 * (1 - x) * (1 - x)
+    "hold" -> 0.0
+    else -> x
+}
+
+/** Keyframed value of prop at clip-relative time u, or null when the clip has no keyframes for it. */
+fun kfValue(c: JSONObject, prop: String, u: Double): Double? {
+    val arr = c.optJSONObject("kf")?.optJSONArray(prop) ?: return null
+    val n = arr.length()
+    if (n == 0) return null
+    val first = arr.getJSONObject(0)
+    if (u <= first.optDouble("t") || n == 1) return first.optDouble("v")
+    for (i in 1 until n) {
+        val b = arr.getJSONObject(i)
+        if (u <= b.optDouble("t")) {
+            val a = arr.getJSONObject(i - 1)
+            val span = b.optDouble("t") - a.optDouble("t")
+            val x = if (span <= 0) 1.0 else (u - a.optDouble("t")) / span
+            return a.optDouble("v") + (b.optDouble("v") - a.optDouble("v")) * ease(a.optString("e", "inout"), x)
+        }
+    }
+    return arr.getJSONObject(n - 1).optDouble("v")
+}
+
 /** Decodes a video file with the hardware decoder straight into a GL external texture. GL thread only. */
 class VideoSource(path: String, val texId: Int) {
     private val st = SurfaceTexture(texId)
@@ -170,12 +197,17 @@ class Compositor(private val projectDir: File) {
     var canvasH = 1280
     var error: String? = null
 
-    private val vsh = "attribute vec2 aPos; attribute vec2 aUv; uniform mat4 uMvp; uniform mat4 uTex; uniform vec2 uUvS; uniform vec2 uUvO; varying vec2 vUv;" +
-        "void main(){ gl_Position = uMvp*vec4(aPos,0.0,1.0); vUv = (uTex*vec4(aUv*uUvS+uUvO,0.0,1.0)).xy; }"
-    private val fsh2d = "precision mediump float; varying vec2 vUv; uniform sampler2D uS; uniform float uA;" +
-        "void main(){ gl_FragColor = texture2D(uS,vUv)*uA; }"
-    private val fshOes = "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 vUv; uniform samplerExternalOES uS; uniform float uA;" +
-        "void main(){ vec4 c = texture2D(uS,vUv); gl_FragColor = vec4(c.rgb*uA, uA); }"
+    private val vsh = "attribute vec2 aPos; attribute vec2 aUv; uniform mat4 uMvp; uniform mat4 uTex; uniform vec2 uUvS; uniform vec2 uUvO; varying vec2 vUv; varying vec2 vQ;" +
+        "void main(){ vQ = aPos + 0.5; gl_Position = uMvp*vec4(aPos,0.0,1.0); vUv = (uTex*vec4(aUv*uUvS+uUvO,0.0,1.0)).xy; }"
+    private val adj = "uniform vec3 uAdj; uniform vec3 uTint; uniform float uAdjOn; uniform vec2 uMask; varying vec2 vQ;" +
+        "float maskv(){ if (uMask.x < 0.5) return 1.0; float p = uMask.y; float e = 0.02; float d;" +
+        "if (uMask.x < 1.5) d = vQ.x; else if (uMask.x < 2.5) d = 1.0 - vQ.x; else if (uMask.x < 3.5) d = vQ.y; else if (uMask.x < 4.5) d = 1.0 - vQ.y; else d = length(vQ - 0.5) / 0.75;" +
+        "return 1.0 - smoothstep(p - e, p + e, d); }" +
+        "vec3 adjust(vec3 c){ c = c*uTint; c = (c-0.5)*uAdj.y+0.5+uAdj.x; float l = dot(c, vec3(0.299,0.587,0.114)); return clamp(mix(vec3(l), c, uAdj.z), 0.0, 1.0); }"
+    private val fsh2d = "precision mediump float; varying vec2 vUv; uniform sampler2D uS; uniform float uA;" + adj +
+        "void main(){ vec4 c = texture2D(uS,vUv); if (uAdjOn > 0.5 && c.a > 0.001) { c.rgb = adjust(c.rgb / c.a) * c.a; } gl_FragColor = c*uA*maskv(); }"
+    private val fshOes = "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 vUv; uniform samplerExternalOES uS; uniform float uA;" + adj +
+        "void main(){ vec4 c = texture2D(uS,vUv); if (uAdjOn > 0.5) { c.rgb = adjust(c.rgb); } gl_FragColor = vec4(c.rgb*uA, uA)*maskv(); }"
 
     private fun compile(type: Int, src: String): Int {
         val s = GLES20.glCreateShader(type)
@@ -199,8 +231,17 @@ class Compositor(private val projectDir: File) {
     }
 
     fun init() {
-        prog2d = program(vsh, fsh2d)
-        progOes = program(vsh, fshOes)
+        // the effects shaders are new and untested on real devices: fall back to plain shaders instead of failing
+        val plainV = "attribute vec2 aPos; attribute vec2 aUv; uniform mat4 uMvp; uniform mat4 uTex; uniform vec2 uUvS; uniform vec2 uUvO; varying vec2 vUv;" +
+            "void main(){ gl_Position = uMvp*vec4(aPos,0.0,1.0); vUv = (uTex*vec4(aUv*uUvS+uUvO,0.0,1.0)).xy; }"
+        prog2d = try { program(vsh, fsh2d) } catch (e: Throwable) {
+            error = "effects shader off: " + (e.message ?: "").take(120)
+            program(plainV, "precision mediump float; varying vec2 vUv; uniform sampler2D uS; uniform float uA; void main(){ gl_FragColor = texture2D(uS,vUv)*uA; }")
+        }
+        progOes = try { program(vsh, fshOes) } catch (e: Throwable) {
+            error = "effects shader off: " + (e.message ?: "").take(120)
+            program(plainV, "#extension GL_OES_EGL_image_external : require\nprecision mediump float; varying vec2 vUv; uniform samplerExternalOES uS; uniform float uA; void main(){ vec4 c = texture2D(uS,vUv); gl_FragColor = vec4(c.rgb*uA, uA); }")
+        }
     }
 
     private fun newTex(target: Int): Int {
@@ -257,7 +298,7 @@ class Compositor(private val projectDir: File) {
         if (bg.isEmpty()) p.setShadowLayer(size * 0.12f, 0f, size * 0.04f, 0x99000000.toInt())
         val inner = (width - 2 * pad).toInt().coerceAtLeast(16)
         @Suppress("DEPRECATION")
-        val lay = StaticLayout(c.optString("text", ""), p, inner, Layout.Alignment.ALIGN_CENTER, 1.2f, 0f, false)
+        val lay = StaticLayout(c.optString("text", ""), p, inner, (when (c.optString("align", "center")) { "left" -> Layout.Alignment.ALIGN_NORMAL; "right" -> Layout.Alignment.ALIGN_OPPOSITE; else -> Layout.Alignment.ALIGN_CENTER }), 1.2f, 0f, false)
         val bw = (inner + 2 * pad).toInt()
         val bh = (lay.height + 2 * pad).toInt().coerceIn(8, 4096)
         val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
@@ -268,6 +309,14 @@ class Compositor(private val projectDir: File) {
             cv.drawRoundRect(0f, 0f, bw.toFloat(), bh.toFloat(), size * 0.25f, size * 0.25f, bp)
         }
         cv.translate(pad, pad)
+        val sw = num(c, "stroke", 0.0).toFloat()
+        if (sw > 0f) {
+            val keepColor = p.color
+            p.style = Paint.Style.STROKE; p.strokeWidth = sw * 2; p.color = parseColor(c.optString("strokeColor"), Color.BLACK)
+            p.clearShadowLayer()
+            lay.draw(cv)
+            p.style = Paint.Style.FILL; p.color = keepColor
+        }
         lay.draw(cv)
         return bmp
     }
@@ -282,10 +331,10 @@ class Compositor(private val projectDir: File) {
         val n = tracks.length()
         for (ti in 0 until n) {
             val tr = tracks.getJSONObject(ti)
-            val type = tr.optString("type")
             val cs = tr.getJSONArray("clips")
             for (ci in 0 until cs.length()) {
                 val c = cs.getJSONObject(ci)
+                val type = clipKind(tr, c)
                 // video tracks always sit at the bottom; earlier tracks are on top
                 val z = if (type == "video") (n - ti) else (n - ti) * 10
                 try {
@@ -364,8 +413,41 @@ class Compositor(private val projectDir: File) {
             "slide-left" -> { tx = (1 - outCubic(clamp(u / 0.5, 0.0, 1.0))) * 140; op = Math.min(fadeIn, fadeOut) }
             "pop" -> { sc *= 0.6 + 0.4 * outBack(clamp(u / 0.45, 0.0, 1.0)); op = fadeOut }
         }
-        val cx = num(c, "x", 0.5) * W + tx
-        val cy = num(c, "y", 0.5) * H + ty
+        var maskT = 0f; var maskP = 1f
+        // transition into the clip
+        val tr = c.optString("trans", "none")
+        if (tr != "none") {
+            val td = Math.max(0.1, num(c, "transDur", 0.5))
+            val p = outCubic(clamp(u / td, 0.0, 1.0))
+            when (tr) {
+                "fade" -> op *= p
+                "slide-left" -> tx += (1 - p) * W
+                "slide-right" -> tx -= (1 - p) * W
+                "slide-up" -> ty += (1 - p) * H
+                "slide-down" -> ty -= (1 - p) * H
+                "zoom-in" -> { sc *= 0.6 + 0.4 * p; op *= p }
+                "zoom-out" -> { sc *= 1.5 - 0.5 * p; op *= p }
+                "wipe-right" -> { maskT = 1f; maskP = p.toFloat() }
+                "wipe-left" -> { maskT = 2f; maskP = p.toFloat() }
+                "wipe-down" -> { maskT = 3f; maskP = p.toFloat() }
+                "wipe-up" -> { maskT = 4f; maskP = p.toFloat() }
+                "circle" -> { maskT = 5f; maskP = p.toFloat() }
+            }
+        }
+        // ken burns (images mostly): zoom and pan from start to end over the clip
+        val kbz0 = num(c, "kbz0", 1.0); val kbz1 = num(c, "kbz1", kbz0)
+        val kp = if (l.dur > 0) u / l.dur else 0.0
+        if (kbz0 != 1.0 || kbz1 != 1.0) sc *= kbz0 + (kbz1 - kbz0) * kp
+        tx += (num(c, "kbx0", 0.0) + (num(c, "kbx1", num(c, "kbx0", 0.0)) - num(c, "kbx0", 0.0)) * kp) * W
+        ty += (num(c, "kby0", 0.0) + (num(c, "kby1", num(c, "kby0", 0.0)) - num(c, "kby0", 0.0)) * kp) * H
+        var rot = num(c, "rot", 0.0)
+        op *= num(c, "opacity", 1.0)
+        // user keyframes override the static values
+        kfValue(c, "scale", u)?.let { sc = it * (sc / num(c, "scale", 1.0).let { b -> if (b == 0.0) 1.0 else b }) }
+        kfValue(c, "rot", u)?.let { rot = it }
+        kfValue(c, "opacity", u)?.let { op *= it }
+        val cx = (kfValue(c, "x", u) ?: num(c, "x", 0.5)) * W + tx
+        val cy = (kfValue(c, "y", u) ?: num(c, "y", 0.5)) * H + ty
         var dw: Double
         var dh: Double
         var us = 1f; var vs = 1f; var uo = 0f; var vo = 0f
@@ -385,6 +467,7 @@ class Compositor(private val projectDir: File) {
         }
         Matrix.setIdentityM(model, 0)
         Matrix.translateM(model, 0, cx.toFloat(), cy.toFloat(), 0f)
+        if (rot != 0.0) Matrix.rotateM(model, 0, rot.toFloat(), 0f, 0f, 1f)
         Matrix.scaleM(model, 0, (dw * sc).toFloat(), (dh * sc).toFloat(), 1f)
         Matrix.multiplyMM(mvp, 0, proj, 0, model, 0)
 
@@ -393,14 +476,30 @@ class Compositor(private val projectDir: File) {
         var texM = ident
         if (l.oes) {
             val vsrc = l.video!!
-            vsrc.frameAt(((u + num(c, "in", 0.0)) * 1_000_000).toLong())
+            vsrc.frameAt(((u * num(c, "speed", 1.0) + num(c, "in", 0.0)) * 1_000_000).toLong())
             texM = vsrc.texMatrix
         }
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "uMvp"), 1, false, mvp, 0)
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(prog, "uTex"), 1, false, texM, 0)
         GLES20.glUniform2f(GLES20.glGetUniformLocation(prog, "uUvS"), us, vs)
         GLES20.glUniform2f(GLES20.glGetUniformLocation(prog, "uUvO"), uo, vo)
-        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uA"), op.toFloat())
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uA"), clamp(op, 0.0, 1.0).toFloat())
+        var br = num(c, "bright", 0.0); var ct = num(c, "contrast", 1.0); var sa2 = num(c, "sat", 1.0)
+        var tr3 = floatArrayOf(1f, 1f, 1f)
+        when (c.optString("filter", "none")) {
+            "bw" -> sa2 *= 0.0
+            "warm" -> { tr3 = floatArrayOf(1.08f, 1.0f, 0.9f); sa2 *= 1.1 }
+            "cool" -> tr3 = floatArrayOf(0.92f, 1.0f, 1.1f)
+            "vivid" -> { ct *= 1.15; sa2 *= 1.4 }
+            "fade" -> { br += 0.05; ct *= 0.85; sa2 *= 0.8 }
+            "cinema" -> { ct *= 1.2; sa2 *= 0.85; tr3 = floatArrayOf(0.95f, 1.02f, 1.08f) }
+            "sepia" -> { sa2 *= 0.4; tr3 = floatArrayOf(1.15f, 1.0f, 0.8f) }
+        }
+        val adjOn = br != 0.0 || ct != 1.0 || sa2 != 1.0 || tr3[0] != 1f || tr3[2] != 1f
+        GLES20.glUniform3f(GLES20.glGetUniformLocation(prog, "uTint"), tr3[0], tr3[1], tr3[2])
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(prog, "uMask"), maskT, maskP)
+        GLES20.glUniform1f(GLES20.glGetUniformLocation(prog, "uAdjOn"), if (adjOn) 1f else 0f)
+        GLES20.glUniform3f(GLES20.glGetUniformLocation(prog, "uAdj"), br.toFloat(), ct.toFloat(), sa2.toFloat())
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         val target = if (l.oes) GLES11Ext.GL_TEXTURE_EXTERNAL_OES else GLES20.GL_TEXTURE_2D
         GLES20.glBindTexture(target, l.texId)
