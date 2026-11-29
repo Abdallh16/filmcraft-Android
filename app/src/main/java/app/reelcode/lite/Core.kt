@@ -78,29 +78,4 @@ class Project(ctx: Context) {
         }
         return if (sb.isEmpty()) "(empty)" else sb.toString()
     }
-
-    fun ensureDefault() {
-        val f = File(dir, "composition.html")
-        if (!f.exists()) f.writeText(DEFAULT_COMPOSITION)
-    }
-
-    companion object {
-        const val DEFAULT_COMPOSITION = """<!DOCTYPE html>
-<html><head><meta charset="utf-8">
-<meta name="viewport" content="width=720, initial-scale=1">
-<style>
-html,body{margin:0;padding:0;width:720px;height:1280px;overflow:hidden;background:#101820}
-#t{position:absolute;left:0;right:0;top:560px;text-align:center;color:#fff;font:bold 72px sans-serif}
-</style></head><body>
-<div id="t">ReelCode</div>
-<script>
-window.WIDTH=720; window.HEIGHT=1280; window.FPS=30; window.DURATION=3;
-window.seek=function(t){
-  var e=document.getElementById('t');
-  e.style.opacity=Math.min(1,t/0.8);
-  e.style.transform='scale('+(0.8+0.2*Math.min(1,t/0.8))+')';
-};
-window.seek(0);
-</script></body></html>"""
-    }
 }
