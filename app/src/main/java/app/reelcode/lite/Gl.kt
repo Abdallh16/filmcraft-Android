@@ -36,7 +36,29 @@ private fun clamp(v: Double, a: Double, b: Double) = Math.max(a, Math.min(b, v))
 private fun outCubic(x: Double) = 1 - Math.pow(1 - x, 3.0)
 private fun outBack(x: Double): Double { val c1 = 1.70158; val c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3.0) + c1 * Math.pow(x - 1, 2.0) }
 
-private fun ease(e: String, x: Double): Double = when (e) {
+/** Cubic bezier easing like CSS cubic-bezier(x1,y1,x2,y2). */
+private fun bezier(x1: Double, y1: Double, x2: Double, y2: Double, x: Double): Double {
+    if (x <= 0) return 0.0; if (x >= 1) return 1.0
+    var lo = 0.0; var hi = 1.0; var t = x
+    for (i in 0 until 24) {
+        val cx = 3 * (1 - t) * (1 - t) * t * x1 + 3 * (1 - t) * t * t * x2 + t * t * t
+        if (cx < x) lo = t else hi = t
+        t = (lo + hi) / 2
+    }
+    return 3 * (1 - t) * (1 - t) * t * y1 + 3 * (1 - t) * t * t * y2 + t * t * t
+}
+
+private fun ease(e: String, x: Double): Double = if (e.startsWith("bezier")) {
+    val n = e.substringAfter(':', "").split(',').mapNotNull { it.trim().toDoubleOrNull() }
+    if (n.size == 4) bezier(n[0], n[1], n[2], n[3], x) else x
+} else when (e) {
+    "back" -> outBack(x)
+    "bounce" -> { var t = x; val n1 = 7.5625; val d1 = 2.75
+        if (t < 1 / d1) n1 * t * t else if (t < 2 / d1) { t -= 1.5 / d1; n1 * t * t + 0.75 } else if (t < 2.5 / d1) { t -= 2.25 / d1; n1 * t * t + 0.9375 } else { t -= 2.625 / d1; n1 * t * t + 0.984375 } }
+    "elastic" -> if (x <= 0) 0.0 else if (x >= 1) 1.0 else Math.pow(2.0, -10 * x) * Math.sin((x * 10 - 0.75) * (2 * Math.PI / 3)) + 1
+    "expo" -> if (x >= 1) 1.0 else 1 - Math.pow(2.0, -10 * x)
+    "cubic-in" -> x * x * x
+    "cubic-out" -> 1 - Math.pow(1 - x, 3.0)
     "in" -> x * x
     "out" -> 1 - (1 - x) * (1 - x)
     "inout" -> if (x < 0.5) 2 * x * x else 1 - 2 * (1 - x) * (1 - x)
@@ -292,7 +314,8 @@ class Compositor(private val projectDir: File) {
         val p = TextPaint(Paint.ANTI_ALIAS_FLAG)
         p.textSize = size
         p.color = parseColor(c.optString("color"), Color.WHITE)
-        p.typeface = if (c.optString("weight", "bold") == "normal") Typeface.DEFAULT else Typeface.DEFAULT_BOLD
+        val boldW = c.optString("weight", "bold") != "normal"
+        p.typeface = Fonts.get(c.optString("font"), boldW) ?: (if (!boldW) Typeface.DEFAULT else Typeface.DEFAULT_BOLD)
         val bg = c.optString("bg", "")
         val pad = if (bg.isNotEmpty()) (size * 0.3f) else (size * 0.2f)
         if (bg.isEmpty()) p.setShadowLayer(size * 0.12f, 0f, size * 0.04f, 0x99000000.toInt())
@@ -332,11 +355,13 @@ class Compositor(private val projectDir: File) {
         for (ti in 0 until n) {
             val tr = tracks.getJSONObject(ti)
             val cs = tr.getJSONArray("clips")
+            val off = trackOff(root, tr)
             for (ci in 0 until cs.length()) {
                 val c = cs.getJSONObject(ci)
                 val type = clipKind(tr, c)
-                // video tracks always sit at the bottom; earlier tracks are on top
-                val z = if (type == "video") (n - ti) else (n - ti) * 10 + c.optInt("layer", 0).coerceIn(-9, 9)
+                if (off || c.optBoolean("hidden", false)) continue
+                // video tracks always sit at the bottom; text always on top of everything; earlier tracks are higher
+                val z = if (type == "video") (n - ti) + c.optInt("layer", 0).coerceIn(-9, 9) * 0 else if (type == "text") 1000 + (n - ti) * 10 + c.optInt("layer", 0).coerceIn(-9, 9) else (n - ti) * 10 + c.optInt("layer", 0).coerceIn(-9, 9)
                 try {
                     when (type) {
                         "image" -> {
