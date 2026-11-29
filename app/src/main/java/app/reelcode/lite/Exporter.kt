@@ -43,7 +43,7 @@ class Exporter(private val projectDir: File, private val ui: Handler) {
         }.start()
     }
 
-    private fun run(root: JSONObject, out: File, audio: AudioSpec?, progress: (Int, Int) -> Unit): String {
+    private fun run(root: JSONObject, out: File, audioIn: AudioSpec?, progress: (Int, Int) -> Unit): String {
         val w = root.optInt("width", 720)
         val h = root.optInt("height", 1280)
         val fps = root.optInt("fps", 30).coerceIn(5, 30)
@@ -62,6 +62,15 @@ class Exporter(private val projectDir: File, private val ui: Handler) {
 
         var warning = ""
         var audioFormat: MediaFormat? = null
+        var audio: AudioSpec? = null
+        try {
+            val mixed = AudioMix.build(root, projectDir, File(projectDir.parentFile, "mixtmp"), total.toDouble() / fps, { m -> ui.post { progress(0, 1) }; DebugLog.log(m) }, { cancelled })
+            if (mixed != null) audio = AudioSpec(mixed, 0L, 0L, total.toLong() * 1_000_000L / fps)
+        } catch (e: Throwable) {
+            if (cancelled) throw RuntimeException("cancelled")
+            warning = " (warning: audio mix failed, exported without sound: ${e.message})"
+            DebugLog.log("audio mix failed: ${e.javaClass.simpleName}: ${e.message}")
+        }
         if (audio != null) {
             val ex = MediaExtractor()
             try {
@@ -70,7 +79,7 @@ class Exporter(private val projectDir: File, private val ui: Handler) {
                     val f = ex.getTrackFormat(i)
                     if ((f.getString(MediaFormat.KEY_MIME) ?: "") == "audio/mp4a-latm") { audioFormat = f; break }
                 }
-                if (audioFormat == null) warning = " (warning: audio ${audio.file.name} is not AAC, exported without sound; use .m4a)"
+                if (audioFormat == null) warning = " (warning: mixed audio is not AAC, exported without sound)"
             } catch (e: Throwable) { warning = " (warning: audio unreadable)" } finally { ex.release() }
         }
 
