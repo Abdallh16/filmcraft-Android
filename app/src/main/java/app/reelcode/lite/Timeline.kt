@@ -95,6 +95,37 @@ class Timeline(val project: Project) {
     val fps: Int get() = root.optInt("fps", 30).coerceIn(5, 30)
     fun tracks(): JSONArray = root.getJSONArray("tracks")
 
+    /**
+     * Re-lays out every clip for a new canvas so nothing leaves the frame. Positions (x,y) are fractions and follow the canvas.
+     * Text size and the size of contained graphics are scaled by min(newW/baseW, newH/baseH), measured from the canvas they were first authored on,
+     * so going back to that canvas restores them exactly. Full-canvas graphics switch to cover so they fill any aspect.
+     */
+    fun relayoutForCanvas(ow: Int, oh: Int, nw: Int, nh: Int) {
+        if (ow <= 0 || oh <= 0 || (ow == nw && oh == nh)) return
+        val a = tracks()
+        for (i in 0 until a.length()) {
+            val tr = a.getJSONObject(i)
+            val cs = tr.optJSONArray("clips") ?: continue
+            for (j in 0 until cs.length()) {
+                val c = cs.getJSONObject(j)
+                val kind = clipKind(tr, c)
+                if (kind == "text") {
+                    if (!c.has("sz0")) { c.put("sz0", c.optDouble("size", 64.0)); c.put("cw0", ow); c.put("ch0", oh) }
+                    val s = Math.min(nw.toDouble() / c.optInt("cw0", ow), nh.toDouble() / c.optInt("ch0", oh))
+                    c.put("size", Math.max(8L, Math.round(c.optDouble("sz0") * s)).toInt())
+                } else if (kind == "image" || kind == "video") {
+                    val w = c.optDouble("w", 1.0); val h = c.optDouble("h", 1.0)
+                    if (c.optString("fit", "cover") != "contain") continue
+                    if (w >= 0.98 && h >= 0.98 && !c.has("w0")) { c.put("fit", "cover"); continue }
+                    if (!c.has("w0")) { c.put("w0", w); c.put("h0", h); c.put("cw0", ow); c.put("ch0", oh) }
+                    val cw0 = c.optInt("cw0", ow); val ch0 = c.optInt("ch0", oh)
+                    val s = Math.min(nw.toDouble() / cw0, nh.toDouble() / ch0)
+                    c.put("w", c.optDouble("w0") * cw0 * s / nw); c.put("h", c.optDouble("h0") * ch0 * s / nh)
+                }
+            }
+        }
+    }
+
     fun scaleTextForCanvas(oldShort: Int, newShort: Int) {
         if (oldShort <= 0 || oldShort == newShort) return
         val k = newShort.toDouble() / oldShort
@@ -366,7 +397,7 @@ object Media {
 private val CLIP_KEYS = listOf("src", "text", "start", "dur", "in", "srcDur", "hasAudio", "srcW", "srcH", "x", "y", "w", "h", "scale",
     "fit", "anim", "color", "bg", "size", "weight", "volume", "kind", "speed", "rot", "opacity",
     "kbz0", "kbz1", "kbx0", "kbx1", "kby0", "kby1", "trans", "transDur", "bright", "contrast", "sat",
-    "align", "stroke", "strokeColor", "kf", "filter", "role", "fadeIn", "fadeOut", "duck", "layer", "shape", "radius", "color2", "angle", "typing", "wordAnim")
+    "align", "stroke", "strokeColor", "kf", "filter", "role", "fadeIn", "fadeOut", "duck", "layer", "shape", "radius", "color2", "angle", "typing", "wordAnim", "font", "name", "hidden", "locked")
 
 /** Pure size math: aspect "W:H" (or explicit width/height) + resolution = short side. Multiples of 16, short side 240..1080. */
 fun canvasSize(aspect: String, w: Int, h: Int, res: Int, cur: Int): Pair<Int, Int>? {
@@ -386,6 +417,15 @@ fun canvasSize(aspect: String, w: Int, h: Int, res: Int, cur: Int): Pair<Int, In
     return if (ratio >= 1) r16(short * ratio) to r16(short.toDouble()) else r16(short.toDouble()) to r16(short / ratio)
 }
 
+/** A track is off (not drawn, not heard) when hidden, or when some other track is soloed. */
+fun trackOff(root: JSONObject, tr: JSONObject): Boolean {
+    if (tr.optBoolean("hidden", false)) return true
+    val a = root.optJSONArray("tracks") ?: return false
+    var any = false
+    for (i in 0 until a.length()) if (a.getJSONObject(i).optBoolean("solo", false)) any = true
+    return any && !tr.optBoolean("solo", false)
+}
+
 /** True when every property given for the new clip equals the existing clip's (numbers within 0.02), so adding it would stack an identical copy. */
 fun sameClip(o: JSONObject, f: JSONObject): Boolean {
     val keys = ArrayList<String>(); val it = f.keys(); while (it.hasNext()) keys.add(it.next())
@@ -399,7 +439,7 @@ fun sameClip(o: JSONObject, f: JSONObject): Boolean {
     return true
 }
 
-private val MUTATING = listOf("add_track", "set_canvas", "add_clip", "update_clip", "delete_clip", "set_keyframes", "split_clip", "duplicate_clip")
+private val MUTATING = listOf("ripple_delete", "set_font", "add_track", "set_canvas", "add_clip", "update_clip", "delete_clip", "set_keyframes", "split_clip", "duplicate_clip")
 
 fun Timeline.tool(name: String, a: JSONObject): String {
     if (name in MUTATING) snapshot()
@@ -415,9 +455,9 @@ fun Timeline.tool(name: String, a: JSONObject): String {
             val old = Math.min(width, height)
             val sz = canvasSize(a.optString("aspect"), a.optInt("width", 0), a.optInt("height", 0), a.optInt("resolution", 0), old)
                 ?: return "error: aspect must look like W:H (9:16, 16:9, 1:1, 4:5, 4:3, 21:9 ...) or give width and height. resolution = short side in px (240-1080, default 720)"
-            scaleTextForCanvas(old, Math.min(sz.first, sz.second))
+            relayoutForCanvas(width, height, sz.first, sz.second)
             setCanvas(sz.first, sz.second, if (a.has("fps")) a.optInt("fps", 30) else null)
-            "ok: canvas ${sz.first}x${sz.second} @${fps}fps (preview and export use exactly this size)"
+            "ok: canvas ${sz.first}x${sz.second} @${fps}fps (preview and export use exactly this size). Text sizes and contained graphics were rescaled to fit; check_timeline and look again."
         }
         "add_clip" -> {
             val key = a.optString("track")
@@ -432,6 +472,7 @@ fun Timeline.tool(name: String, a: JSONObject): String {
             for (k in CLIP_KEYS) if (a.has(k) && !a.isNull(k)) f.put(k, a.get(k))
             f.put("kind", kind)
             if (kind == "text" && f.optString("text").isEmpty()) return "error: text clip needs text"
+            if (kind == "text" && !f.has("font") && root.optString("font").isNotEmpty()) f.put("font", root.optString("font"))
             if (kind != "text" && f.optString("src").isEmpty()) return "error: $kind clip needs src"
             if (f.has("start")) {
                 // accidental duplicate = same track, same media/text AND same position, size, start and length. Intentional layering passes (different position/size/effect, or dup_ok=true).
@@ -452,8 +493,12 @@ fun Timeline.tool(name: String, a: JSONObject): String {
         }
         "update_clip" -> {
             val p = findClip(a.optString("id")) ?: return "error: clip not found"
+            if (p.second.optBoolean("locked", false) || p.first.optBoolean("locked", false)) return "error: clip ${a.optString("id")} is locked by the user. Do not change it; tell the user or work around it."
             val fields = a.optJSONObject("fields") ?: return "error: fields missing"
             for (k in CLIP_KEYS) if (fields.has(k) && !fields.isNull(k) && k != "kind") p.second.put(k, fields.get(k))
+            // the agent set a size itself: it becomes the new base for canvas changes
+            if (fields.has("size")) { p.second.remove("sz0") }
+            if (fields.has("w") || fields.has("h")) { p.second.remove("w0") }
             val kd = clipKind(p.first, p.second)
             if (kd == "video" || kd == "audio") clampMediaDur(p.second)
             if (p.second.optDouble("dur", 1.0) < 0.1) p.second.put("dur", 0.1)
@@ -490,7 +535,27 @@ fun Timeline.tool(name: String, a: JSONObject): String {
             p.first.getJSONArray("clips").put(n); save()
             "ok: clip ${n.optString("id")}"
         }
-        "delete_clip" -> if (deleteClip(a.optString("id"))) "ok: deleted" else "error: clip not found"
+        "set_font" -> {
+            val nm = a.optString("name")
+            val fnt = Fonts.find(nm) ?: return "error: unknown font '$nm'. Available: " + Fonts.names().joinToString(", ")
+            root.put("font", fnt.name)
+            var n = 0
+            if (a.optBoolean("apply_existing", true)) {
+                val ts = tracks()
+                for (i in 0 until ts.length()) { val cs = ts.getJSONObject(i).getJSONArray("clips"); for (j in 0 until cs.length()) { val c = cs.getJSONObject(j); if (clipKind(ts.getJSONObject(i), c) == "text" && !c.optBoolean("locked", false)) { c.put("font", fnt.name); n++ } } }
+            }
+            save(); "ok: project font ${fnt.name}, applied to $n existing texts; new texts use it automatically"
+        }
+        "ripple_delete" -> {
+            val p = findClip(a.optString("id")) ?: return "error: clip not found"
+            if (p.second.optBoolean("locked", false) || p.first.optBoolean("locked", false)) return "error: clip is locked"
+            val s = p.second.optDouble("start", 0.0); val d = p.second.optDouble("dur", 0.0)
+            deleteClip(a.optString("id"))
+            val cs = p.first.getJSONArray("clips"); var moved = 0
+            for (j in 0 until cs.length()) { val c = cs.getJSONObject(j); if (c.optDouble("start", 0.0) >= s + d - 0.001) { c.put("start", Math.max(0.0, c.optDouble("start", 0.0) - d)); moved++ } }
+            save(); "ok: deleted and closed the gap, $moved later clips on this track moved left by ${"%.2f".format(d)}s"
+        }
+        "delete_clip" -> if (findClip(a.optString("id"))?.let { it.second.optBoolean("locked", false) || it.first.optBoolean("locked", false) } == true) "error: clip is locked by the user, do not delete it" else if (deleteClip(a.optString("id"))) "ok: deleted" else "error: clip not found"
         else -> "error: unknown tool $name"
     }
 }
