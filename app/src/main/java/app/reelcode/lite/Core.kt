@@ -93,8 +93,8 @@ class Prefs(ctx: Context) {
     }
 }
 
-class Project(ctx: Context) {
-    val dir = File(ctx.filesDir, "project").apply { mkdirs() }
+class Project(ctx: Context, val id: String = "p1") {
+    val dir = File(File(ctx.filesDir, "projects/$id"), "project").apply { mkdirs() }
     val outDir = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "renders").apply { mkdirs() }
 
     fun resolve(path: String): File? {
