@@ -1,0 +1,235 @@
+package app.reelcode.lite
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.view.MotionEvent
+import android.view.View
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Transparent layer over the video preview: tap an element to select it, drag to move, drag the round handle (or pinch/twist with two fingers)
+ * to scale and rotate. Edits keyframes instead of the static value when the clip already has keyframes for that property.
+ * Geometry mirrors Gl.drawLayer (centre x,y as canvas fractions, scale, rot). Text size is estimated since the real bitmap lives on the GL thread.
+ */
+class PreviewOverlay(ctx: Context, private val tl: Timeline,
+                     private val time: () -> Double,
+                     private val selected: () -> String?,
+                     private val onPick: (String?) -> Unit,
+                     private val onLive: () -> Unit,
+                     private val onCommit: () -> Unit) : View(ctx) {
+    private val d = resources.displayMetrics.density
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val txt = Paint(Paint.ANTI_ALIAS_FLAG)
+    private enum class M { NONE, MOVE, HANDLE, PINCH }
+    private var mode = M.NONE
+    private var downX = 0f; private var downY = 0f
+    private var moved = false
+    private var snapped = false
+    private var oX = 0.5; private var oY = 0.5; private var oS = 1.0; private var oR = 0.0
+    private var pD0 = 1f; private var pA0 = 0f
+    private var clip: JSONObject? = null
+    private var guideX = false; private var guideY = false
+
+    private fun num(c: JSONObject, k: String, def: Double) = if (c.has(k) && !c.isNull(k)) c.optDouble(k, def) else def
+    private fun prop(c: JSONObject, k: String, def: Double, u: Double) = kfValue(c, k, u) ?: num(c, k, def)
+
+    /** Box of a clip in canvas pixels: centre, half sizes, rotation. */
+    private class Box(val cx: Double, val cy: Double, val hw: Double, val hh: Double, val rot: Double)
+
+    private fun boxOf(tr: JSONObject, c: JSONObject, t: Double): Box? {
+        val kind = clipKind(tr, c)
+        if (kind == "audio") return null
+        val W = tl.width.toDouble(); val H = tl.height.toDouble()
+        val u = t - c.optDouble("start", 0.0)
+        val sc = prop(c, "scale", 1.0, u)
+        var bw: Double; var bh: Double
+        if (kind == "text") {
+            val size = num(c, "size", 64.0)
+            val wrapW = num(c, "w", 0.9) * W
+            val lines = c.optString("text").split("\n")
+            var rows = 0; var maxW = 0.0
+            for (ln in lines) { val lw = ln.length * size * 0.58; maxW = Math.max(maxW, Math.min(lw, wrapW)); rows += Math.max(1, Math.ceil(lw / Math.max(1.0, wrapW)).toInt()) }
+            bw = maxW + size * 0.4; bh = rows * size * 1.3 + size * 0.2
+        } else {
+            bw = num(c, "w", 1.0) * W; bh = num(c, "h", 1.0) * H
+            if (c.optString("fit", "cover") == "contain") {
+                val sw = c.optDouble("srcW", 0.0); val sh = c.optDouble("srcH", 0.0)
+                if (sw > 0 && sh > 0) { val sa = sw / sh; val ba = bw / bh; if (sa > ba) bh = bw / sa else bw = bh * sa }
+            }
+        }
+        return Box(prop(c, "x", 0.5, u) * W, prop(c, "y", 0.5, u) * H, bw * sc / 2, bh * sc / 2, prop(c, "rot", 0.0, u))
+    }
+
+    private fun contains(b: Box, px: Double, py: Double): Boolean {
+        val r = Math.toRadians(-b.rot)
+        val dx = px - b.cx; val dy = py - b.cy
+        val lx = dx * Math.cos(r) - dy * Math.sin(r); val ly = dx * Math.sin(r) + dy * Math.cos(r)
+        return Math.abs(lx) <= b.hw + 6 && Math.abs(ly) <= b.hh + 6
+    }
+
+    private fun scaleF() = width.toDouble() / Math.max(1, tl.width)
+
+    private fun pickAt(px: Double, py: Double): JSONObject? {
+        val t = time()
+        val tr = tl.tracks()
+        var best: JSONObject? = null; var bestLayer = -99.0
+        for (i in 0 until tr.length()) {
+            val track = tr.getJSONObject(i); val cs = track.getJSONArray("clips")
+            for (j in 0 until cs.length()) {
+                val c = cs.getJSONObject(j)
+                val s = c.optDouble("start", 0.0)
+                if (t < s || t > s + c.optDouble("dur", 0.0)) continue
+                val b = boxOf(track, c, t) ?: continue
+                if (!contains(b, px, py)) continue
+                val ly = i * 10 + num(c, "layer", 0.0)
+                if (ly >= bestLayer) { bestLayer = ly; best = c }   // later tracks and higher layers draw on top
+            }
+        }
+        return best
+    }
+
+    private fun trackOf(id: String): JSONObject? = tl.findClip(id)?.first
+    private fun selClipObj(): JSONObject? = selected()?.let { tl.findClip(it)?.second }
+
+    override fun onDraw(c: Canvas) {
+        val sid = selected() ?: return
+        val p = tl.findClip(sid) ?: return
+        val cl = p.second
+        val t = time()
+        val s = cl.optDouble("start", 0.0)
+        if (t < s || t > s + cl.optDouble("dur", 0.0)) return
+        val b = boxOf(p.first, cl, t) ?: return
+        val k = scaleF().toFloat()
+        if (guideX || guideY) {
+            paint.style = Paint.Style.STROKE; paint.strokeWidth = 1f * d; paint.color = 0xFFFDE047.toInt()
+            if (guideX) c.drawLine(width / 2f, 0f, width / 2f, height.toFloat(), paint)
+            if (guideY) c.drawLine(0f, height / 2f, width.toFloat(), height / 2f, paint)
+        }
+        c.save()
+        c.translate((b.cx * k).toFloat(), (b.cy * k).toFloat())
+        c.rotate(b.rot.toFloat())
+        val r = RectF((-b.hw * k).toFloat(), (-b.hh * k).toFloat(), (b.hw * k).toFloat(), (b.hh * k).toFloat())
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = 2f * d; paint.color = 0xFFFFFFFF.toInt()
+        c.drawRect(r, paint)
+        paint.style = Paint.Style.FILL
+        for (px in listOf(r.left, r.right)) for (py in listOf(r.top, r.bottom)) {
+            if (px == r.right && py == r.bottom) continue
+            c.drawCircle(px, py, 4f * d, paint)
+        }
+        // scale and rotate handle at the bottom-right corner
+        paint.color = 0xFF3B82F6.toInt()
+        c.drawCircle(r.right, r.bottom, 13f * d, paint)
+        txt.color = 0xFFFFFFFF.toInt(); txt.textSize = 15f * d; txt.textAlign = Paint.Align.CENTER
+        c.drawText("\u21BB", r.right, r.bottom + 5f * d, txt)
+        c.restore()
+    }
+
+    /** Sets a property: into the keyframe at the playhead when the clip has keyframes for it, else the plain value. */
+    private fun setProp(c: JSONObject, k: String, v: Double, u: Double) {
+        val kf = c.optJSONObject("kf")
+        val arr = kf?.optJSONArray(k)
+        if (kf != null && arr != null && arr.length() > 0) {
+            val list = ArrayList<JSONObject>()
+            for (i in 0 until arr.length()) { val o = arr.getJSONObject(i); if (Math.abs(o.optDouble("t") - u) > 0.04) list.add(o) }
+            list.add(JSONObject().put("t", Math.round(u * 100) / 100.0).put("v", v).put("e", "inout"))
+            list.sortBy { it.optDouble("t") }
+            kf.put(k, JSONArray(list))
+        } else c.put(k, v)
+    }
+
+    private var snapDone = false
+    private fun begin() { if (!snapDone) { tl.snapshot(); snapDone = true } }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        val k = scaleF()
+        val W = tl.width.toDouble(); val H = tl.height.toDouble()
+        val t = time()
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                parent?.requestDisallowInterceptTouchEvent(true)
+                downX = e.x; downY = e.y; moved = false; snapDone = false; guideX = false; guideY = false
+                val cur = selClipObj()
+                if (cur != null) {
+                    val tr = trackOf(cur.optString("id"))
+                    val b = if (tr != null) boxOf(tr, cur, t) else null
+                    if (b != null) {
+                        // handle hit test in view pixels
+                        val r = Math.toRadians(b.rot)
+                        val hx = b.cx * k + (b.hw * k * Math.cos(r) - b.hh * k * Math.sin(r))
+                        val hy = b.cy * k + (b.hw * k * Math.sin(r) + b.hh * k * Math.cos(r))
+                        if (Math.hypot(e.x - hx, e.y - hy) < 26 * d) {
+                            val u = t - cur.optDouble("start", 0.0)
+                            clip = cur; mode = M.HANDLE
+                            oS = prop(cur, "scale", 1.0, u); oR = prop(cur, "rot", 0.0, u)
+                            pD0 = Math.hypot(e.x - b.cx * k, e.y - b.cy * k).toFloat().coerceAtLeast(10f)
+                            pA0 = Math.toDegrees(Math.atan2(e.y - b.cy * k, e.x - b.cx * k)).toFloat()
+                            return true
+                        }
+                    }
+                }
+                val hit = pickAt(e.x / k, e.y / k)
+                if (hit != null) {
+                    if (hit.optString("id") != selected()) onPick(hit.optString("id"))
+                    clip = hit; mode = M.MOVE
+                    val u = t - hit.optDouble("start", 0.0)
+                    oX = prop(hit, "x", 0.5, u); oY = prop(hit, "y", 0.5, u)
+                } else { clip = null; mode = M.NONE }
+                invalidate()
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                val c = clip ?: selClipObj()
+                if (c != null && e.pointerCount == 2) {
+                    clip = c; mode = M.PINCH; begin()
+                    val u = t - c.optDouble("start", 0.0)
+                    oS = prop(c, "scale", 1.0, u); oR = prop(c, "rot", 0.0, u)
+                    pD0 = Math.hypot((e.getX(0) - e.getX(1)).toDouble(), (e.getY(0) - e.getY(1)).toDouble()).toFloat().coerceAtLeast(10f)
+                    pA0 = Math.toDegrees(Math.atan2((e.getY(1) - e.getY(0)).toDouble(), (e.getX(1) - e.getX(0)).toDouble())).toFloat()
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val c = clip ?: return true
+                val u = t - c.optDouble("start", 0.0)
+                if (Math.abs(e.x - downX) > 4 * d || Math.abs(e.y - downY) > 4 * d) moved = true
+                when (mode) {
+                    M.MOVE -> if (moved) {
+                        begin()
+                        var nx = oX + (e.x - downX) / k / W; var ny = oY + (e.y - downY) / k / H
+                        guideX = Math.abs(nx - 0.5) < 0.015; guideY = Math.abs(ny - 0.5) < 0.015
+                        if (guideX) nx = 0.5; if (guideY) ny = 0.5
+                        setProp(c, "x", nx, u); setProp(c, "y", ny, u); onLive()
+                    }
+                    M.HANDLE -> {
+                        begin()
+                        val tr = trackOf(c.optString("id")); val b = if (tr != null) boxOf(tr, c, t) else null
+                        if (b != null) {
+                            val dist = Math.hypot(e.x - b.cx * k, e.y - b.cy * k)
+                            val ang = Math.toDegrees(Math.atan2(e.y - b.cy * k, e.x - b.cx * k))
+                            setProp(c, "scale", (oS * dist / pD0).coerceIn(0.05, 20.0), u)
+                            var nr = oR + (ang - pA0); if (Math.abs(nr % 90) < 2.5) nr = Math.round(nr / 90.0) * 90.0
+                            setProp(c, "rot", nr, u); onLive()
+                        }
+                    }
+                    M.PINCH -> if (e.pointerCount >= 2) {
+                        val dist = Math.hypot((e.getX(0) - e.getX(1)).toDouble(), (e.getY(0) - e.getY(1)).toDouble())
+                        val ang = Math.toDegrees(Math.atan2((e.getY(1) - e.getY(0)).toDouble(), (e.getX(1) - e.getX(0)).toDouble()))
+                        setProp(c, "scale", (oS * dist / pD0).coerceIn(0.05, 20.0), u)
+                        setProp(c, "rot", oR + (ang - pA0), u); onLive()
+                    }
+                    else -> {}
+                }
+                invalidate()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (mode == M.NONE && !moved && e.actionMasked == MotionEvent.ACTION_UP) onPick(null)
+                val changed = snapDone
+                mode = M.NONE; clip = null; guideX = false; guideY = false
+                if (changed) onCommit()
+                invalidate()
+            }
+        }
+        return true
+    }
+}
