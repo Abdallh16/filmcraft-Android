@@ -1,0 +1,52 @@
+name: Build ReelCode
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to publish (empty = build only)"
+        required: false
+        default: ""
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "7.6.4"
+      - name: Decode keystore
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/reelcode.jks"
+      - name: Build release APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/reelcode.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: reelcode
+        run: gradle --no-daemon :app:assembleRelease
+      - name: Verify signature
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          echo "APK: $APK"
+          "$ANDROID_HOME"/build-tools/$(ls "$ANDROID_HOME"/build-tools | sort -V | tail -1)/apksigner verify --print-certs "$APK" | tee cert.txt
+          grep -q "SHA-256 digest" cert.txt
+          cp "$APK" ReelCode.apk
+          ls -l ReelCode.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ReelCode-apk
+          path: ReelCode.apk
+      - name: Publish release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp ReelCode.apk "ReelCode-${{ inputs.release_tag }}.apk"
+          gh release create "${{ inputs.release_tag }}" "ReelCode-${{ inputs.release_tag }}.apk" --title "ReelCode ${{ inputs.release_tag }}" --notes "First build. Untested on device." --prerelease
