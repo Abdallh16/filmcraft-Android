@@ -410,7 +410,7 @@ class Gen(
             return "PDF ${f.length()} bytes (binary). " + (if (runs.length > 40) "Partial text found:\n" + runs.take(max) else "No plain text could be extracted (compressed or scanned). Ask the user to paste the text.")
         }
         val isText = n.matches(Regex(".*\\.(txt|md|json|csv|srt|vtt|svg|xml|html|htm|js|py|kt|java|css|yaml|yml|ini|log|lrc|tsv|ass)$")) || head.none { it.toInt() == 0 }
-        if (!isText) return "binary file ${f.name}, ${f.length()} bytes; cannot be read as text. " + (if (n.endsWith(".ttf") || n.endsWith(".otf")) "Custom fonts cannot be registered by the agent; use set_font with a bundled font." else "")
+        if (!isText) return "binary file ${f.name}, ${f.length()} bytes; cannot be read as text. " + (if (n.endsWith(".ttf") || n.endsWith(".otf")) "It is available as a font named ${f.nameWithoutExtension} (set_font or the font field)." else "")
         val t = f.readText(Charsets.UTF_8)
         return "(${t.length} chars" + (if (t.length > max) ", showing first $max" else "") + ")\n" + t.take(max)
     }
