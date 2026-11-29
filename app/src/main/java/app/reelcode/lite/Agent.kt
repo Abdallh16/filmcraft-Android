@@ -408,6 +408,11 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
             JSONObject().put("tasks", arr("[{id, role, task}]")).put("parallel", s("true/false")), listOf("tasks")))
         a.put(fn("read_file", "Read a file the user attached (txt, md, json, csv, srt, svg, html, code, zip listing, best-effort PDF). path from list_files, e.g. assets/notes.txt.", JSONObject().put("path", s("project path")).put("maxChars", n("default 12000")), listOf("path")))
         a.put(fn("unzip_file", "Extract a zip the user attached into assets/unz_<name>/.", JSONObject().put("path", s("project path of the zip")), listOf("path")))
+        a.put(fn("list_registry", "List extra transitions, elements, sounds and caption styles installed in packs (data, not code).", JSONObject(), emptyList()))
+        a.put(fn("add_element", "Place an element from a pack (svg/image/lottie) by name. Options color, color2, start, dur, x, y, w, h, anim, trans.", JSONObject().put("name", s("element name from list_registry")).put("color", s("#hex")).put("color2", s("#hex")).put("start", n("s")).put("dur", n("s")).put("x", n("0-1")).put("y", n("0-1")).put("w", n("0-1")), listOf("name")))
+        a.put(fn("add_sound", "Place a sound from a pack on the audio track by name (start seconds, volume).", JSONObject().put("name", s("sound name")).put("start", n("s")).put("volume", n("0-2")), listOf("name")))
+        a.put(fn("register_item", "Teach the app a NEW item as data, kept for all future projects. kind transitions: item {name,tx,ty,scale,rot,opacity,blur,mask 0-5,ease linear|out|inout|back,dur}. kind elements: {name,svg with {c1} {c2} {w} {h} placeholders,w,h}. kind captionStyles: {name,options{mode,color,hlColor,size,y,anim,bg,stroke,...}}. After registering, use the name as trans, add_element name or add_captions style.",
+            JSONObject().put("kind", s("transitions|elements|captionStyles")).put("item", JSONObject().put("type", "object").put("description", "the item")), listOf("kind", "item")))
         a.put(fn("plan_style", "Pick a distinct visual identity for THIS video before building: palette, background style, font, motion feel, layout. Call it once at the start (seed random each time) and follow it. Optional mood word (tech, warm, light, elegant, playful, news, sport, kids...). Never reuse the previous video's look.", JSONObject().put("seed", n("optional random seed")).put("arabic", JSONObject().put("type", "boolean")).put("mood", s("optional mood keyword")), emptyList()))
         a.put(fn("add_background_art", "Generated art background (full canvas, lowest layer) for a time range. style: ${Art.styles.joinToString("|")}|random. palette: ${Art.palettes.joinToString("|") { it.name }} or give color/color2 (background gradient) and accent/accent2. Different seed = different layout. Use a DIFFERENT style or seed per scene so scenes do not look alike.", JSONObject().put("style", s("style or random")).put("palette", s("palette name")).put("color", s("#rrggbb")).put("color2", s("#rrggbb")).put("accent", s("#rrggbb")).put("accent2", s("#rrggbb")).put("seed", n("integer")).put("start", n("seconds")).put("dur", n("seconds")).put("trans", s("transition in")), emptyList()))
         a.put(fn("plan_scenes", "Scene pipeline step 1: declare the scenes BEFORE building (replaces the plan). Each scene: name, dur seconds, goal. Start times are computed back-to-back. Then build scene 1 only, run check_timeline and inspect_frames on it, set_scene verified, then the next. Finish with merge_scenes.", JSONObject().put("scenes", JSONObject().put("type", "array").put("items", JSONObject().put("type", "object").put("properties", JSONObject().put("name", s("scene name")).put("dur", n("seconds")).put("goal", s("what this scene shows"))))), listOf("scenes")))
@@ -814,6 +819,10 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     host.say("\uD83E\uDDE9 $nm")
                     placeSvg(templateSvg(nm, pw, ph, col(args.optString("color"), "#2563EB").first, col(args.optString("color2"), "#FFFFFF").first, args.optDouble("strokeW", 6.0)), nm, a2, wf, hf)
                 }
+                "add_element" -> gen.addElement(args)
+                "add_sound" -> gen.addSound(args)
+                "list_registry" -> Registry.describe()
+                "register_item" -> Registry.register(args.optString("kind"), args.optJSONObject("item") ?: JSONObject())
                 "read_file" -> gen.readFile(args)
                 "unzip_file" -> gen.unzip(args)
                 "delegate" -> { host.say("\uD83E\uDD16 sub-agents"); sub.delegate(args) }
@@ -952,7 +961,8 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                 }
                 "get_timeline", "set_canvas", "add_track", "update_clip", "delete_clip", "check_timeline", "render_video", "set_keyframes", "split_clip", "duplicate_clip", "set_font", "ripple_delete", "inspect_frames", "plan_scenes", "set_scene", "merge_scenes", "copy_keyframes", "clip_info", "freeze_frame", "delete_by_cap" -> {
                     if (name == "render_video") host.say("\uD83C\uDFAC render...")
-                    host.exec(name, args)
+                    if (name == "inspect_frames") { host.say("\uD83D\uDC41 vision: looking at the frames..."); val r = host.exec(name, args); host.say("\uD83D\uDC41 " + r.substringBefore("\nNOW:").take(500)); r }
+                    else host.exec(name, args)
                 }
                 else -> "error: unknown tool $name"
             }
