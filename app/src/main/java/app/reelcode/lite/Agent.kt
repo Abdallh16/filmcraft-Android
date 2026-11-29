@@ -98,7 +98,11 @@ object Http {
                             }
                         }
                         n++
-                        if (n % 6 == 0) progress("✍️ model writing… ${content.length + reasoning.length} chars")
+                        if (n % 6 == 0) {
+                            var tcChars = 0
+                            for (v in calls.values) tcChars += v.getJSONObject("function").optString("arguments").length
+                            progress(if (tcChars > 0) "\u270D\uFE0F writing tool calls (~${tcChars / 3} tokens so far)" else if (content.isEmpty()) "\uD83E\uDDE0 model is thinking (~${reasoning.length / 3} tokens so far)" else "\u270D\uFE0F model writing (~${content.length / 3} tokens)")
+                        }
                         val fr = ch.opt("finish_reason")
                         if (fr != null && fr != JSONObject.NULL && fr.toString().isNotEmpty() && fr.toString() != "null") { finish = fr.toString(); break }
                     } else if (line.isNotBlank() && !line.startsWith(":") && !line.startsWith("event:") && !line.startsWith("id:") && !line.startsWith("retry:")) {
@@ -156,12 +160,15 @@ object Http {
         return "ok: saved $total bytes"
     }
 
+    val lastMeta = HashMap<String, ModelLimits.L>()
+
     fun listModels(base: String, key: String): List<String> {
         val (code, text) = request("$base/models", key, null, 60000)
         if (code !in 200..299) throw RuntimeException("HTTP $code: ${text.take(300)}")
         val arr = JSONObject(text).optJSONArray("data") ?: return emptyList()
         val out = ArrayList<String>()
-        for (i in 0 until arr.length()) arr.optJSONObject(i)?.optString("id")?.let { if (it.isNotEmpty()) out.add(it) }
+        lastMeta.clear()
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { o -> val id = o.optString("id"); if (id.isNotEmpty()) { out.add(id); ModelLimits.fromMeta(o)?.let { lastMeta[id] = it } } }
         out.sort()
         return out
     }
@@ -171,6 +178,11 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
     @Volatile var turnGen = 0
     private val history = ArrayList<JSONObject>()
     private val historyFile = File(project.dir.parentFile, "chat.json")
+    private val planFile = File(project.dir.parentFile, "plan.json")
+    private var turnSeq = 0
+    private var planTurn = -1
+    private var metaTried = ""
+    private val NUDGE = "\u27e6auto\u27e7 "
 
     init {
         try {
@@ -185,29 +197,116 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
         val out = ArrayList<Pair<String, String>>()
         for (m in history) {
             val role = m.optString("role")
-            if (role == "user" || (role == "assistant" && m.optString("content").isNotEmpty() && m.optString("content") != "null"))
-                out.add(Pair(role, m.optString("content")))
+            val c = m.optString("content")
+            if (c.startsWith(NUDGE)) continue
+            if (role == "user" || (role == "assistant" && c.isNotEmpty() && c != "null"))
+                out.add(Pair(role, c))
         }
         return out
     }
 
-    fun clear() { history.clear(); done.clear(); lastCall = 0L; turnGen++; save() }
+    fun clear() { history.clear(); done.clear(); lastCall = 0L; turnGen++; clearPlan(); save() }
+    fun clearPlan() { try { planFile.delete() } catch (_: Throwable) {}; planTurn = -1 }
 
     private fun save() {
         try { historyFile.writeText(JSONArray(history).toString()) } catch (_: Throwable) {}
     }
 
-    private fun trimmed(): List<JSONObject> {
-        var list: List<JSONObject> = history
-        if (list.size > 36) {
-            list = list.subList(list.size - 36, list.size)
-            var i = 0
-            while (i < list.size && list[i].optString("role") != "user") i++
-            list = list.subList(i, list.size)
+    // ------------------------------------------------------------ plan (storyboard lives in state, not in chat tokens)
+    private fun plan(): JSONObject? = try { if (planFile.exists()) JSONObject(planFile.readText()) else null } catch (_: Throwable) { null }
+
+    private fun planText(): String {
+        val p = plan() ?: return ""
+        val sb = StringBuilder("\n\nPLAN (saved storyboard; build scene by scene, mark each with update_plan):\n")
+        sb.append(p.optString("title")).append(" | style: ").append(p.optString("style")).append("\n")
+        val pal = p.optJSONArray("palette"); if (pal != null) sb.append("palette: ").append(pal.join(" ").replace("\"", "")).append("\n")
+        val sc = p.optJSONArray("scenes")
+        if (sc != null) for (i in 0 until sc.length()) {
+            val o = sc.getJSONObject(i)
+            sb.append(o.optInt("n", i + 1)).append(" [").append(o.optString("status", "todo")).append("] ").append(o.optString("title"))
+                .append(" (").append(o.optString("dur")).append("s): ").append(o.optString("visual")).append(" | text: ").append(o.optString("text"))
+                .append(" | motion: ").append(o.optString("motion")).append(" | sound: ").append(o.optString("sound"))
+            if (o.optString("note").isNotEmpty()) sb.append(" | note: ").append(o.optString("note"))
+            sb.append("\n")
         }
-        return list
+        return sb.toString().take(7000)
     }
 
+    private fun pendingScenes(): List<Int> {
+        val sc = plan()?.optJSONArray("scenes") ?: return emptyList()
+        val out = ArrayList<Int>()
+        for (i in 0 until sc.length()) { val o = sc.getJSONObject(i); if (o.optString("status", "todo") != "done") out.add(o.optInt("n", i + 1)) }
+        return out
+    }
+
+    // ------------------------------------------------------------ history budget
+    private fun msgSize(m: JSONObject): Int {
+        var n = m.optString("content").length + 40
+        val tc = m.optJSONArray("tool_calls")
+        if (tc != null) for (i in 0 until tc.length()) n += tc.getJSONObject(i).optJSONObject("function")?.optString("arguments", "")?.length ?: 0
+        return n
+    }
+
+    private fun shrunk(m: JSONObject, results: Boolean, args: Boolean): JSONObject {
+        val role = m.optString("role")
+        if (results && role == "tool" && m.optString("content").length > 300)
+            return JSONObject(m.toString()).put("content", m.optString("content").take(300) + " ...(old result trimmed)")
+        if (args && role == "assistant" && m.has("tool_calls")) {
+            val c = JSONObject(m.toString())
+            val tc = c.getJSONArray("tool_calls")
+            for (i in 0 until tc.length()) {
+                val f = tc.getJSONObject(i).getJSONObject("function")
+                if (f.optString("arguments").length > 400) f.put("arguments", "{\"trimmed\":\"old arguments removed to save context; the timeline shows the result\"}")
+            }
+            return c
+        }
+        return m
+    }
+
+    /** Messages to send, fitted into the character budget. Newest turn is always kept; older material shrinks first, then drops. */
+    private fun fitted(budget: Int): Pair<List<JSONObject>, String> {
+        var list: List<JSONObject> = ArrayList(history)
+        fun total(l: List<JSONObject>) = l.sumOf { msgSize(it) }
+        if (total(list) <= budget) return Pair(list, "")
+        val keepTail = 10
+        fun apply(results: Boolean, args: Boolean) { list = list.mapIndexed { i, m -> if (i < list.size - keepTail) shrunk(m, results, args) else m } }
+        apply(true, false)
+        if (total(list) > budget) apply(true, true)
+        var memo = ""
+        if (total(list) > budget) {
+            // drop whole earlier turns first (keep from a real user message)
+            val users = list.indices.filter { list[it].optString("role") == "user" && !list[it].optString("content").startsWith(NUDGE) }
+            val lastUser = users.lastOrNull() ?: 0
+            val dropped = ArrayList<String>()
+            var from = 0
+            for (u in users) {
+                if (u >= lastUser) break
+                if (total(list.subList(u, list.size)) <= budget) { from = u; break }
+                from = users.firstOrNull { it > u } ?: lastUser
+            }
+            if (from > 0) {
+                for (k in 0 until from) if (list[k].optString("role") == "user" && !list[k].optString("content").startsWith(NUDGE)) dropped.add(list[k].optString("content").take(160).replace("\n", " "))
+                list = list.subList(from, list.size)
+                if (dropped.isNotEmpty()) memo = "EARLIER REQUESTS (older chat was trimmed, the timeline is the source of truth): " + dropped.takeLast(12).joinToString(" | ")
+            }
+            // still too big: a single long turn. Keep the turn's user message, drop its oldest steps (assistant + tool results as units)
+            if (total(list) > budget) {
+                val ui = list.indexOfLast { it.optString("role") == "user" && !it.optString("content").startsWith(NUDGE) }.coerceAtLeast(0)
+                val head = list.subList(0, ui + 1).toMutableList()
+                val rest = ArrayList(list.subList(ui + 1, list.size))
+                var cut = 0
+                while (rest.size > 2 && total(head) + total(rest) > budget) {
+                    rest.removeAt(0); cut++
+                    while (rest.isNotEmpty() && rest[0].optString("role") == "tool") { rest.removeAt(0); cut++ }
+                }
+                list = head + rest
+                memo += (if (memo.isEmpty()) "" else "\n") + "($cut earlier steps of this turn were trimmed to save context; get_timeline and the plan show the current state.)"
+            }
+        }
+        return Pair(list, memo)
+    }
+
+    // ------------------------------------------------------------ tools
     private fun tools(): JSONArray {
         fun fn(name: String, desc: String, props: JSONObject, req: List<String>): JSONObject {
             val params = JSONObject().put("type", "object").put("properties", props).put("required", JSONArray(req))
@@ -216,107 +315,217 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
         }
         fun s(d: String) = JSONObject().put("type", "string").put("description", d)
         fun n(d: String) = JSONObject().put("type", "number").put("description", d)
+        fun arr(d: String) = JSONObject().put("type", "array").put("description", d).put("items", JSONObject().put("type", "object"))
+        fun sarr(d: String) = JSONObject().put("type", "array").put("description", d).put("items", JSONObject().put("type", "string"))
         val a = JSONArray()
+        a.put(fn("save_plan", "Save the storyboard ONCE before building anything bigger than a trivial edit. Keep every field a short phrase. The plan is stored by the app and shown to you every turn, so never write plans in your thinking or chat.",
+            JSONObject().put("title", s("video title")).put("style", s("look and feel, tone, length"))
+                .put("palette", sarr("4-5 hex colours: background, surface, accent, text, highlight"))
+                .put("scenes", arr("[{n, title, dur (seconds), visual (what is on screen, which graphics/images), text (on-screen words), motion (entrances, transitions), sound}]")), listOf("title", "scenes")))
+        a.put(fn("update_plan", "Mark a scene done (after you built it) or change it.", JSONObject().put("n", n("scene number")).put("status", s("done or todo")).put("note", s("optional short note")), listOf("n", "status")))
         a.put(fn("get_timeline", "Return the current timeline JSON (canvas, tracks, clips with ids).", JSONObject(), emptyList()))
         a.put(fn("list_files", "List project files (media the user added or downloaded) with sizes.", JSONObject(), emptyList()))
         a.put(fn("media_info", "Duration, size and kind of a media file in the project.", JSONObject().put("path", s("e.g. assets/clip.mp4")), listOf("path")))
+        a.put(fn("search_media", "Find free images, videos, music/sound effects, icons or vector art and download the best ones into the project. type: image, video, audio, icon, vector. source: auto (default; uses the best available), or pexels, pixabay, unsplash, openverse, wikimedia, freesound, iconify. Key-less sources always work (openverse, wikimedia, iconify). Returns saved paths, licence and author. Use English queries. download = how many top results to save (default 2).",
+            JSONObject().put("type", s("image|video|audio|icon|vector")).put("query", s("search words, English works best"))
+                .put("source", s("auto or a source name")).put("count", n("results to list, 1-8, default 5")).put("download", n("how many to download, default 2"))
+                .put("orientation", s("portrait|landscape|square (default follows the canvas)")).put("color", s("icons only: hex colour like #ffffff")), listOf("type", "query")))
         a.put(fn("download_media", "Download an image, video or audio file from an http(s) URL into the project (max 60 MB).",
             JSONObject().put("url", s("direct file url")).put("path", s("destination, e.g. assets/bg.jpg")), listOf("url", "path")))
-        a.put(fn("set_canvas", "Set the video canvas. Preview and export use exactly this aspect.",
-            JSONObject().put("aspect", s("9:16, 16:9, 1:1 or 4:5")).put("fps", n("frames per second, 5-30, default 30")), listOf("aspect")))
-        a.put(fn("add_track", "Add a track of a type: video, image, text or audio.", JSONObject().put("type", s("video|image|text|audio")).put("name", s("optional name")), listOf("type")))
-        a.put(fn("add_clip", "Add a clip. The clip kind is detected from the file (image, video, audio) or text; it is always placed on a track of its own kind. track may be a track id or a type. Text clips need text; other clips need src (project path). start defaults to the end of the track. dur defaults to 3s for image/text and the file length for video/audio.",
+        a.put(fn("set_canvas", "Set the video canvas. Any ratio works. Preview and export use exactly this size (multiples of 16).",
+            JSONObject().put("aspect", s("W:H such as 9:16, 16:9, 1:1, 4:5, 3:4, 4:3, 21:9, 2:3")).put("resolution", n("short side in px, 240-1080, default 720"))
+                .put("width", n("alternative: explicit width px")).put("height", n("alternative: explicit height px")).put("fps", n("5-30, default 30")), emptyList()))
+        a.put(fn("add_track", "Add a track of a type: video, image, text or audio. (Tracks are also created automatically.)", JSONObject().put("type", s("video|image|text|audio")).put("name", s("optional name")), listOf("type")))
+        a.put(fn("add_clip", "Add a clip. The kind is detected from the file (image, video, audio) or text; it is placed on a track of its own kind. track = track id or a type. Text clips need text; others need src. start defaults to the end of the track. dur defaults to 3 s for image/text and the file length for video/audio. See the effects reference in the system prompt for all fields.",
             JSONObject().put("track", s("track id or type"))
                 .put("src", s("project file path for image/video/audio")).put("text", s("text for text clips (Arabic ok)"))
                 .put("start", n("seconds on the timeline")).put("dur", n("seconds shown"))
-                .put("in", n("video/audio only: start offset inside the source file, seconds"))
+                .put("in", n("video/audio: start offset inside the source file, seconds"))
                 .put("x", n("center x as fraction of canvas width, default 0.5")).put("y", n("center y as fraction of canvas height, default 0.5"))
-                .put("w", n("width as fraction of canvas: text wrap width (default 0.9) or media box (default 1)"))
-                .put("h", n("media box height fraction, default 1"))
-                .put("scale", n("extra scale, default 1")).put("fit", s("cover (fill, default) or contain (letterbox) for image/video"))
-                .put("anim", s("none|fade|zoom|slide-up|slide-left|pop")).put("size", n("text size in canvas pixels, default 64"))
-                .put("color", s("text color like #ffffff")).put("bg", s("optional text background like #99000000"))
-                .put("weight", s("bold (default) or normal")).put("volume", n("video/audio volume 0..1"))
-                .put("speed", n("VIDEO only: playback speed 0.25-4, default 1"))
-                .put("kbz0", n("IMAGE only: ken-burns zoom at start, default 1")).put("kbz1", n("IMAGE only: ken-burns zoom at end, e.g. 1.2"))
-                .put("kbx0", n("IMAGE: pan x at start as fraction of canvas width, e.g. -0.05")).put("kbx1", n("pan x at end"))
-                .put("kby0", n("IMAGE: pan y at start")).put("kby1", n("pan y at end"))
-                .put("rot", n("rotation degrees")).put("opacity", n("0..1"))
-                .put("trans", s("transition in: none|fade|slide-left|slide-right|slide-up|slide-down|zoom-in|zoom-out|wipe-right|wipe-left|wipe-down|wipe-up|circle")).put("transDur", n("transition seconds, default 0.5"))
-                .put("filter", s("colour look: none|bw|warm|cool|vivid|fade|cinema|sepia")).put("bright", n("brightness -1..1")).put("contrast", n("contrast 0..2, default 1")).put("sat", n("saturation 0..2, default 1"))
-                .put("align", s("text: left|center|right")).put("stroke", n("text outline width px")).put("strokeColor", s("text outline color")), listOf("track")))
+                .put("w", n("width fraction: text wrap width (default 0.9) or media box (default 1)")).put("h", n("media box height fraction, default 1"))
+                .put("scale", n("extra scale, default 1")).put("fit", s("cover (default) or contain"))
+                .put("anim", s("none|fade|zoom|slide-up|slide-left|pop|typewriter|typewriter-rtl|reveal-up|bounce|shake|pulse|float|spin-in")).put("size", n("text size in canvas pixels"))
+                .put("color", s("text color #rrggbb")).put("bg", s("text background #aarrggbb")).put("weight", s("bold or normal"))
+                .put("volume", n("video/audio 0-2")).put("speed", n("video/audio speed 0.25-4"))
+                .put("kbz0", n("IMAGE ken-burns zoom start")).put("kbz1", n("IMAGE ken-burns zoom end"))
+                .put("rot", n("rotation degrees")).put("opacity", n("0-1")).put("layer", n("-9..9 stacking inside a track, default 0"))
+                .put("trans", s("transition in: fade|slide-left|slide-right|slide-up|slide-down|zoom-in|zoom-out|wipe-right|wipe-left|wipe-down|wipe-up|circle")).put("transDur", n("seconds, default 0.5"))
+                .put("filter", s("none|bw|warm|cool|vivid|fade|cinema|sepia"))
+                .put("role", s("audio: music|voice|sfx")).put("fadeIn", n("audio fade in s")).put("fadeOut", n("audio fade out s")).put("duck", n("music only: level 0-1 it drops to under speech, e.g. 0.25")), listOf("track")))
         a.put(fn("update_clip", "Change fields of an existing clip by id (same fields as add_clip).",
             JSONObject().put("id", s("clip id")).put("fields", JSONObject().put("type", "object").put("description", "fields to change")), listOf("id", "fields")))
         a.put(fn("delete_clip", "Delete a clip by id.", JSONObject().put("id", s("clip id")), listOf("id")))
-        a.put(fn("split_clip", "Split a clip into two at an absolute timeline time (seconds). Returns the new second clip id.",
-            JSONObject().put("id", s("clip id")).put("at", n("absolute timeline seconds inside the clip")), listOf("id", "at")))
-        a.put(fn("duplicate_clip", "Copy a clip with all its settings; start defaults to right after the original.",
-            JSONObject().put("id", s("clip id")).put("start", n("optional start seconds")), listOf("id")))
-        a.put(fn("set_keyframes", "Animate one property of a clip over time. prop: x, y (center fraction of canvas), scale (multiplier), rot (degrees), opacity (0..1). keys: list of {t: seconds from the clip START, v: value, e: linear|in|out|inout|hold}. Replaces that prop's keys; empty list clears them. Example slide in from the left: prop x, keys [{t:0,v:-0.2},{t:0.6,v:0.5,e:out}].",
-            JSONObject().put("clip", s("clip id")).put("prop", s("x|y|scale|rot|opacity"))
-                .put("keys", JSONObject().put("type", "array").put("description", "[{t,v,e}]").put("items", JSONObject().put("type", "object"))), listOf("clip", "prop", "keys")))
-        a.put(fn("add_svg", "Design a graphic: you write an SVG (shapes, icons, lower-thirds, title cards, stickers, badges, gradients; text in SVG works with system fonts). The app rasterises it once to a transparent PNG and adds it as an IMAGE clip on the image track so it overlays video. Give a viewBox. w/h = size as fractions of the canvas (default w 1, h from the SVG aspect). x,y = center fractions.",
-            JSONObject().put("svg", s("complete <svg ...>...</svg> markup")).put("name", s("short file name, letters/digits/_"))
-                .put("start", n("seconds on the timeline, default track end")).put("dur", n("seconds, default 3"))
-                .put("x", n("center x fraction, default 0.5")).put("y", n("center y fraction, default 0.5"))
-                .put("w", n("width fraction of canvas")).put("h", n("height fraction of canvas, optional"))
-                .put("anim", s("none|fade|zoom|slide-up|slide-left|pop")), listOf("svg", "name")))
-        a.put(fn("check_timeline", "Validate the timeline (files exist, sizes) and refresh the preview. Call after changes.", JSONObject(), emptyList()))
-        a.put(fn("render_video", "Export the timeline to an MP4 saved in the gallery (Movies/ReelCode). Only when the user asks to export.",
-            JSONObject().put("name", s("file name without extension")), listOf("name")))
-        a.put(fn("use_tools", "Load extra tool groups before you need them. Groups: graphics (add_svg), motion (set_keyframes), edit (split_clip, duplicate_clip, add_track, check_timeline), media (download_media), effects (docs for transitions, filters, speed, ken-burns, text outline, rotation). Returns the tool docs; the tools are then available.",
-            JSONObject().put("groups", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")).put("description", "group names")), listOf("groups")))
-        val out = JSONArray()
-        val core = setOf("get_timeline", "list_files", "media_info", "add_clip", "update_clip", "delete_clip", "set_canvas", "render_video", "use_tools")
-        for (i in 0 until a.length()) {
-            val nm = a.getJSONObject(i).getJSONObject("function").getString("name")
-            if (nm in core || groups.any { nm in (GROUP_TOOLS[it] ?: emptyList()) }) out.put(a.getJSONObject(i))
-        }
-        return out
+        a.put(fn("split_clip", "Split a clip at an absolute timeline time. Returns the new second clip id.", JSONObject().put("id", s("clip id")).put("at", n("seconds")), listOf("id", "at")))
+        a.put(fn("duplicate_clip", "Copy a clip with all settings; start defaults to right after the original.", JSONObject().put("id", s("clip id")).put("start", n("optional start seconds")), listOf("id")))
+        a.put(fn("set_keyframes", "Animate one property over time. prop: x, y (center fraction), scale, rot (deg), opacity. keys: [{t: seconds from clip START, v, e: linear|in|out|inout|hold}]. Replaces that prop's keys; empty list clears. Example slide in: prop x, keys [{t:0,v:-0.2},{t:0.6,v:0.5,e:out}].",
+            JSONObject().put("clip", s("clip id")).put("prop", s("x|y|scale|rot|opacity")).put("keys", arr("[{t,v,e}]")), listOf("clip", "prop", "keys")))
+        a.put(fn("add_svg", "Design a graphic by writing SVG (illustrations, diagrams, icons, stickers; paper cut-out look = layered shapes). Rasterised once to a transparent PNG and placed as an image clip. Give a viewBox. w/h = size as canvas fractions (default w 1). Or pass src = a saved .svg file (from search_media icon/vector). No Arabic text inside SVG, use text clips.",
+            JSONObject().put("svg", s("complete <svg ...> markup")).put("src", s("alternative: project path of an .svg file")).put("name", s("short file name, letters/digits/_"))
+                .put("start", n("seconds, default track end")).put("dur", n("seconds, default 3")).put("x", n("center x fraction")).put("y", n("center y fraction"))
+                .put("w", n("width fraction of canvas")).put("h", n("height fraction, optional")).put("anim", s("see add_clip"))
+                .put("layer", n("-9..9")).put("opacity", n("0-1")).put("trans", s("see add_clip")).put("rot", n("degrees")), listOf("name")))
+        a.put(fn("add_shape", "Draw a shape (flat design block): rect, rounded, circle, ellipse, pill, triangle, star, arrow, line. Solid or gradient fill, optional outline and soft shadow. Use for cards, overlays behind text (fill #99000000), dividers, arrows, badges.",
+            JSONObject().put("shape", s("rect|rounded|circle|ellipse|pill|triangle|star|arrow|line")).put("fill", s("#rrggbb or #aarrggbb")).put("fill2", s("optional second colour for a gradient"))
+                .put("angle", n("gradient angle degrees, default 90 (top to bottom)")).put("stroke", s("outline colour")).put("strokeW", n("outline px")).put("radius", n("corner radius as fraction 0-0.5 of the shorter side, rounded default 0.2"))
+                .put("shadow", JSONObject().put("type", "boolean").put("description", "soft offset shadow")).put("x", n("center x fraction")).put("y", n("center y fraction"))
+                .put("w", n("width fraction of canvas")).put("h", n("height fraction of canvas")).put("start", n("seconds")).put("dur", n("seconds"))
+                .put("anim", s("see add_clip")).put("trans", s("see add_clip")).put("layer", n("-9..9")).put("opacity", n("0-1")).put("rot", n("degrees")), listOf("shape")))
+        a.put(fn("add_background", "Full-canvas background behind everything for a time range: solid, linear or radial gradient, with an optional subtle pattern (dots, grid, lines). Change it per scene. Sits at the lowest layer of the image track.",
+            JSONObject().put("color", s("#rrggbb")).put("color2", s("optional second colour for a gradient")).put("style", s("solid|linear|radial"))
+                .put("angle", n("linear angle, default 90")).put("pattern", s("none|dots|grid|lines")).put("start", n("seconds")).put("dur", n("seconds")).put("trans", s("transition in, see add_clip")), listOf("color")))
+        a.put(fn("add_lower_third", "Name/title strap: a coloured bar with a title and subtitle that slides in. Creates one shape clip and two text clips.",
+            JSONObject().put("title", s("main line")).put("subtitle", s("second line, optional")).put("start", n("seconds")).put("dur", n("seconds, default 4"))
+                .put("color", s("bar colour, default #0F172A")).put("accent", s("accent strip colour, default #22D3EE")).put("textColor", s("default #FFFFFF")).put("y", n("center y fraction, default 0.82")), listOf("title")))
+        a.put(fn("add_captions", "Timed subtitles/captions: one text clip per caption, styled for readability (bold, outline). Pass items [{start,end,text}] or srt text. Up to 80 per call.",
+            JSONObject().put("items", arr("[{start, end, text}] in seconds")).put("srt", s("alternative: SRT subtitle text")).put("y", n("default 0.76")).put("size", n("px, default 6.5% of the short side"))
+                .put("color", s("default #FFFFFF")).put("strokeColor", s("default #000000")).put("bg", s("optional box #aarrggbb")).put("anim", s("default fade")), emptyList()))
+        a.put(fn("add_text_sequence", "Lines of text that appear one after another (bullets, kinetic text, steps). Each line becomes a text clip entering `step` seconds after the previous one; all stay until the end.",
+            JSONObject().put("lines", sarr("the lines")).put("start", n("seconds")).put("step", n("seconds between lines, default 0.6")).put("hold", n("seconds the last line stays, default 2"))
+                .put("y", n("y of the first line, default 0.35")).put("yStep", n("y distance between lines, default 0.1")).put("size", n("px")).put("color", s("#rrggbb"))
+                .put("anim", s("default slide-up")).put("align", s("left|center|right")).put("stroke", n("outline px")).put("bg", s("box #aarrggbb")), listOf("lines")))
+        a.put(fn("check_timeline", "Review the timeline like an editor: missing files, text too small or off-canvas, overlaps, black gaps, static images, no sound, pacing. Fix every item it lists, then call it again. Always call it before your final answer.", JSONObject(), emptyList()))
+        a.put(fn("render_video", "Export the timeline to an MP4 saved in the gallery (Movies/ReelCode). Only when the user asks to export.", JSONObject().put("name", s("file name without extension")), listOf("name")))
+        return a
     }
 
-    private val groups = LinkedHashSet<String>()
-    private val GROUP_TOOLS = mapOf(
-        "graphics" to listOf("add_svg"), "motion" to listOf("set_keyframes"),
-        "edit" to listOf("split_clip", "duplicate_clip", "add_track", "check_timeline"), "media" to listOf("download_media"), "effects" to emptyList<String>())
-    private val GROUP_DOC = mapOf(
-        "graphics" to "add_svg(svg, name, w, h, x, y, start, dur, anim): you write complete SVG with a viewBox (shapes, icons, lower-thirds, title cards, stickers, gradients). It becomes a transparent image clip.",
-        "motion" to "set_keyframes(clip, prop, keys): prop x|y|scale|rot|opacity; keys [{t (s from clip start), v, e linear|in|out|inout|hold}]. Empty keys clears. Slide in: prop x, keys [{t:0,v:-0.2},{t:0.6,v:0.5,e:out}].",
-        "edit" to "split_clip(id, at absolute s), duplicate_clip(id, start), add_track(type), check_timeline().",
-        "media" to "download_media(url, path): direct file URL into assets/ (max 60 MB).",
-        "effects" to "Extra clip fields for add_clip/update_clip(fields): trans (in-transition: fade|slide-left|slide-right|slide-up|slide-down|zoom-in|zoom-out|wipe-right|wipe-left|wipe-down|wipe-up|circle) + transDur; filter (bw|warm|cool|vivid|fade|cinema|sepia); bright -1..1, contrast 0..2, sat 0..2; rot degrees; opacity 0..1; anim none|fade|zoom|slide-up|slide-left|pop; VIDEO speed 0.25-4; IMAGE motion kbz0,kbz1 (zoom), kbx0,kbx1,kby0,kby1 (pan, fraction); TEXT stroke (px), strokeColor, align left|center|right.")
+    private val system = """You are ReelCode, a video-director agent inside an Android app. You build real videos on a timeline (tracks: video, image, text, audio) that the user also sees and edits by hand. Reply in the user's language (Arabic or English), briefly. Your ambition is the quality of a motion designer, not a quick draft.
 
-    private fun autoGroups(text: String) {
-        val t = text.lowercase()
-        fun has(vararg k: String) = k.any { t.contains(it) }
-        if (has("svg", "graphic", "icon", "sticker", "shape", "title card", "lower third", "lower-third", "logo", "badge", "illustration", "powerpoint", "slide", "presentation", "diagram", "رسم", "شكل", "أيقون", "ايقون", "عرض", "شرائح", "تصميم", "بوربوينت")) groups.add("graphics")
-        if (has("animat", "keyframe", "move", "slide in", "spin", "rotate", "bounce", "pulse", "fade", "حرك", "تحريك", "دوّر", "دور")) { groups.add("motion"); groups.add("effects") }
-        if (has("transition", "filter", "speed", "slow", "fast", "zoom", "pan", "ken", "color", "colour", "bright", "contrast", "outline", "انتقال", "فلتر", "سرعة", "تكبير", "لون")) groups.add("effects")
-        if (has("http://", "https://", "download", "url", "تحميل", "رابط")) groups.add("media")
-        if (has("split", "cut", "duplicate", "copy", "track", "قص", "نسخ", "مسار")) groups.add("edit")
-    }
+HOW YOU WORK (for anything beyond a one-clip tweak)
+1. BRIEF (in your head, max 5 lines of thinking): audience, length, tone, language, canvas. Slides/explainers: 16:9 unless the user wants vertical. Reels: 9:16.
+2. PLAN once: call save_plan with palette (4-5 hex), style, and every scene (n, title, dur, visual, text, motion, sound) as SHORT phrases. Slide count = length / 4.5 s. Never write plans in your thinking or in chat.
+3. BUILD scene by scene. Per reply send 6-15 tool calls (several scenes' worth if you can). Per scene: add_background (change colour between sections) + a strong visual (add_svg illustration or diagram, add_shape blocks, icons/photos/video via search_media) + headline + short body (max 12 words) + entrance motion on every element (anim, trans, staggered start by 0.2-0.4 s) + transition to the next scene. After a scene is built call update_plan(n, done). Keep going until ALL scenes are done. Do not stop to ask permission or to report progress; ask only if a required fact is missing.
+4. SOUND: a music bed from search_media (type audio) with role music, volume 0.35-0.5, fadeIn 1, fadeOut 2, duck 0.25 (it lowers under speech). Optional short sfx.
+5. VERIFY: call check_timeline, fix everything in its REVIEW list, call it again until clean. Then answer in 2-4 short lines: what you made, length, what is in it, one offer for improvement.
+If you are about to write a long text in thinking, stop and act with tool calls instead. Keep SVG compact (under 1500 characters, simple shapes, no filters, no text for Arabic); prefer add_shape, add_background and icons from search_media over hand-written SVG. One scene per batch of tool calls keeps every call short. If a tool errors, read the message, fix the call, continue.
 
-    private val system = """You are ReelCode, a video-editing agent in an Android app. You edit a real timeline (tracks: video, image, text, audio) that the user also sees and can edit by hand. Be brief.
-
-WORKFLOW: 1) get_timeline if you need the state (it is also given below). 2) Think of a one-line plan. 3) Act: make ALL needed tool calls in ONE reply (the provider rate-limits). 4) Reply with one or two short sentences in the user's language. No JSON, no long explanations.
-If a request needs more tools, call use_tools first (groups: graphics, motion, edit, media, effects). They load on demand.
+QUALITY BAR
+- Every scene has at least 3 layers (background, visual, text). Hierarchy: headline 9-11% of the short canvas side, bold; body 5-6%; margins 8%. One idea per scene. Max 2 text sizes per scene. Consistent palette and positions.
+- Text on photos needs a dark overlay shape (add_shape rect fill #99000000 behind the text, layer below the text track automatically since text is always on top).
+- Nothing static longer than 4-5 s without motion (anim, keyframes, kbz1 1.15 on images, floating/pulsing icons).
+- Timeline stays gap-free: no black frames unless intended. Scenes 3-6 s. Vary transitions but stay consistent in feel.
+- Arabic: normal Unicode in text clips only (never inside SVG), align center for titles, use typewriter-rtl instead of typewriter, size +10%, break lines at about 20 characters with \n.
+- Be inventive: diagrams from shapes and arrows, numbered steps, big numbers, icons from search_media (icon), paper cut-out look = layered rounded shapes with a soft shadow.
 
 RULES
-- Never rebuild or clear the timeline. Add with add_clip, change with update_clip, delete only what was asked. Earlier edits and parallel tasks accumulate. After an interrupted turn, call get_timeline and continue only what is missing.
-- Canvas default 9:16 (720x1280); set_canvas changes it. Coordinates x,y,w,h are fractions of the canvas; x,y = center.
-- Clip kind comes from the file: IMAGE clips are STATIC (still frame, free duration) unless the user asks for motion. VIDEO clips are limited by their source length (use in = trim start, dur). TEXT clips: text, size px, color, bg, y (title about 0.5, lower third 0.8), Arabic ok. Text over an image goes on a text clip; never change the image for it.
-- Media comes from the user (paths via list_files) or media tools. Do not export unless asked (render_video). Export uses one AAC audio source, no mixing."""
+- Never rebuild or clear the timeline. Add with add_clip/add_* tools, change with update_clip, delete only what was asked. The CURRENT TIMELINE below is live (the user may have edited it by hand). After an interrupted turn, continue only what is missing.
+- Coordinates x,y,w,h are fractions of the canvas; x,y = center. set_canvas accepts any ratio.
+- Clip kind comes from the file. IMAGE clips are STATIC unless you add motion. VIDEO clips are limited by their source length (in = trim start). Files the user added are in list_files.
+- Free media: search_media. Respect licences: when a result says attribution required, mention the credit in your final reply (credits are saved in assets/credits.txt). Do not export unless asked (render_video).
+
+EFFECTS REFERENCE (fields for add_clip/update_clip)
+anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, reveal-up, bounce, shake, pulse, float, spin-in. trans (entrance transition): fade, slide-left/right/up/down, zoom-in, zoom-out, wipe-right/left/down/up, circle; transDur. filter: bw, warm, cool, vivid, fade, cinema, sepia; bright -1..1, contrast 0..2, sat 0..2. rot, opacity, layer. Video: speed 0.25-4, in, volume 0-2. Image motion: kbz0, kbz1, kbx0, kbx1, kby0, kby1. Text: size, color, bg, stroke, strokeColor, align, weight, w. Audio: role music|voice|sfx, volume, fadeIn, fadeOut, duck (music level under speech). Keyframes: set_keyframes(prop x|y|scale|rot|opacity). Export mixes all audio clips and video soundtracks."""
+
+    private fun compact(json: String): String {
+        return try {
+            val o = JSONObject(json)
+            o.remove("seq")
+            val tr = o.optJSONArray("tracks")
+            if (tr != null) for (i in 0 until tr.length()) {
+                val cs = tr.getJSONObject(i).optJSONArray("clips") ?: continue
+                for (j in 0 until cs.length()) {
+                    val c = cs.getJSONObject(j)
+                    for (k in listOf("srcDur", "srcW", "srcH", "hasAudio")) c.remove(k)
+                    val ks = ArrayList<String>(); val it = c.keys(); while (it.hasNext()) ks.add(it.next())
+                    for (k in ks) { val v = c.opt(k); if (v is Double) c.put(k, Math.round(v * 100) / 100.0) }
+                }
+            }
+            o.toString()
+        } catch (_: Throwable) { json }
+    }
+
+    private var curMax = 0
+    private fun body(model: String, msgs: JSONArray, maxTok: Int, variant: JSONObject?): String {
+        val b = JSONObject().put("model", model).put("messages", msgs)
+            .put("tools", tools()).put("tool_choice", "auto").put("temperature", 0.4).put("max_tokens", maxTok).put("stream", true)
+        if (variant != null) { val k = variant.keys(); while (k.hasNext()) { val n = k.next(); b.put(n, variant.get(n)) } }
+        return b.toString()
+    }
+
+    /** What each provider family accepts to control thinking, in the order we try. The first one the provider accepts is remembered per model. */
+    private fun thinkVariants(model: String, mode: String): List<JSONObject> {
+        val m = model.lowercase()
+        fun ef(v: String) = JSONObject().put("reasoning_effort", v)
+        fun kw(k: String, v: Boolean) = JSONObject().put("chat_template_kwargs", JSONObject().put(k, v))
+        return when (mode) {
+            "off" -> if (m.contains("gpt-oss")) listOf(ef("low")) else listOf(ef("none"), kw("thinking", false), kw("enable_thinking", false))
+            "low" -> listOf(ef("low"), ef("medium"))
+            "high" -> listOf(ef("high"))
+            else -> emptyList()
+        }
+    }
+
+    @Volatile var lastBeat = System.currentTimeMillis()
+    private fun beat() { lastBeat = System.currentTimeMillis() }
+    private var thinkOverride = ""
+
+    private fun ensureMeta() {
+        val key = prefs.baseUrl + "|" + prefs.model
+        if (metaTried == key) return
+        metaTried = key
+        try {
+            val (code, text) = Http.request(prefs.baseUrl + "/models", prefs.apiKey, null, 20000)
+            if (code !in 200..299) return
+            val arr = JSONObject(text).optJSONArray("data") ?: return
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.optString("id") == prefs.model) {
+                    val l = ModelLimits.fromMeta(o)
+                    if (l != null) { prefs.learn(prefs.model, l.ctx, l.out); DebugLog.log("limits from provider: ctx=${l.ctx} out=${l.out}") }
+                    else DebugLog.log("provider /models has no limit fields for ${prefs.model}")
+                }
+            }
+        } catch (e: Throwable) { DebugLog.log("limits lookup failed: ${e.message}") }
+    }
 
     private fun callModel(): JSONObject {
+        ensureMeta()
+        val lim = prefs.limits(prefs.model)
+        val cur = try { compact(host.exec("get_timeline", JSONObject())) } catch (_: Throwable) { "{}" }
+        val sysFixed = system + Skills.promptText(Session.app) + planText() +
+            "\n\nCURRENT TIMELINE (authoritative and live: the user may have edited it by hand since your last turn; always build on it):\n" + cur
+        val toolChars = tools().toString().length
+        val budget = ModelLimits.historyChars(lim.ctx, if (curMax > 0) Math.min(curMax, lim.out) else lim.out, sysFixed.length + toolChars / 2)
+        val (list, memo) = fitted(budget)
         val msgs = JSONArray()
-        val cur = try { host.exec("get_timeline", JSONObject()) } catch (_: Throwable) { "{}" }
-        msgs.put(JSONObject().put("role", "system").put("content", system +
-            (if (groups.isEmpty()) "" else "\n\nLOADED TOOL GROUPS:\n" + groups.joinToString("\n") { it + ": " + GROUP_DOC[it] }) +
-            "\n\nCURRENT TIMELINE (authoritative and live: the user may have edited it by hand since your last turn; always build on it):\n" + cur))
-        for (m in trimmed()) msgs.put(m)
-        val body = JSONObject().put("model", prefs.model).put("messages", msgs)
-            .put("tools", tools()).put("tool_choice", "auto").put("temperature", 0.3).put("max_tokens", 4096).put("stream", true)
-        return throttled(body.toString())
+        msgs.put(JSONObject().put("role", "system").put("content", sysFixed + (if (memo.isEmpty()) "" else "\n\n$memo")))
+        for (m in list) msgs.put(m)
+        var maxTok = if (curMax > 0) Math.min(curMax, lim.out) else lim.out
+        val mode = if (thinkOverride.isNotEmpty()) thinkOverride else prefs.effort.ifEmpty { "auto" }
+        val variants = thinkVariants(prefs.model, mode)
+        var vi = prefs.thinkIdx(prefs.model, mode).coerceIn(0, variants.size)
+        var tries = 0
+        while (true) {
+            val variant = variants.getOrNull(vi)
+            try {
+                DebugLog.log("request max_tokens=$maxTok ctx=${lim.ctx} budgetChars=$budget history=${list.size}/${history.size} thinking=$mode variant=${variant ?: "none"}")
+                val r = throttled(body(prefs.model, msgs, maxTok, variant))
+                curMax = maxTok
+                return r
+            } catch (e: HttpStatusException) {
+                if ((e.code != 400 && e.code != 422) || tries >= 8) throw e
+                tries++
+                val rm = ModelLimits.retryMax(e.body, maxTok)
+                val low = e.body.lowercase()
+                val thinkingWords = low.contains("reasoning") || low.contains("chat_template") || low.contains("thinking") || low.contains("extra") || low.contains("unknown") || low.contains("unrecognized") || low.contains("additional") || low.contains("not permitted") || low.contains("enum") || low.contains("one of")
+                if (variant != null && (rm == null || thinkingWords && !low.contains("max_tokens"))) {
+                    vi++
+                    prefs.setThinkIdx(prefs.model, mode, vi)
+                    host.progress("provider refused a thinking setting, trying another form")
+                    DebugLog.log("thinking variant refused (${e.body.take(120)}), next=$vi")
+                    continue
+                }
+                if (rm != null) {
+                    val (nm, p) = rm
+                    if (p.ctx != null) prefs.learn(prefs.model, p.ctx, 0)
+                    if (p.limit != null) prefs.learn(prefs.model, 0, p.limit) else if (p.ctx == null || p.prompt == null) prefs.learn(prefs.model, 0, nm)
+                    DebugLog.log("learned from error: max_tokens $maxTok -> $nm (ctx=${p.ctx} prompt=${p.prompt} limit=${p.limit})")
+                    host.progress("provider limit found, max output now $nm tokens")
+                    maxTok = nm; curMax = nm
+                    continue
+                }
+                throw e
+            }
+        }
     }
 
     private fun throttled(body: String): JSONObject {
@@ -328,14 +537,14 @@ RULES
                 lastCall = System.currentTimeMillis()
             }
             try {
-                return Http.streamChat(prefs.baseUrl + "/chat/completions", prefs.apiKey, body, 240_000L) { host.progress(it) }
+                return Http.streamChat(prefs.baseUrl + "/chat/completions", prefs.apiKey, body, 300_000L) { beat(); host.progress(it) }
             } catch (e: HttpStatusException) {
                 val retryable = e.code == 429 || e.code in 500..599 || e.code == 408
                 if (!retryable || attempt >= 5) throw e
                 val secs = Math.max(1.0, Math.min(90.0, e.retryAfter ?: (3.0 * (1 shl attempt))))
                 attempt++
                 var left = secs.toInt()
-                while (left > 0) { host.progress("⏳ ${e.code} rate limit, retry $attempt/5 in ${left}s"); Thread.sleep(1000); left-- }
+                while (left > 0) { host.progress("\u23f3 ${e.code} rate limit, retry $attempt/5 in ${left}s"); Thread.sleep(1000); left-- }
             } catch (e: java.io.IOException) {
                 if (attempt >= 2) throw e
                 attempt++
@@ -350,47 +559,232 @@ RULES
     private var lastCall = 0L
     var minGapMs = 1500L
 
+    // ------------------------------------------------------------ helpers for drawing tools
+    private fun canvas(): Pair<Int, Int> {
+        val tl = try { JSONObject(host.exec("get_timeline", JSONObject())) } catch (_: Throwable) { JSONObject() }
+        return Pair(tl.optInt("width", 720), tl.optInt("height", 1280))
+    }
+
+    /** "#aarrggbb" or "#rrggbb" or name -> (svg colour, opacity) */
+    private fun col(v: String, def: String): Pair<String, Double> {
+        val s = v.trim().ifEmpty { def }
+        if (s.startsWith("#") && s.length == 9) return Pair("#" + s.substring(3), Integer.parseInt(s.substring(1, 3), 16) / 255.0)
+        if (s.startsWith("#") && (s.length == 7 || s.length == 4)) return Pair(s, 1.0)
+        if (s.matches(Regex("[A-Za-z]{3,20}"))) return Pair(s, 1.0)
+        return Pair(def, 1.0)
+    }
+
+    private fun pass(from: JSONObject, to: JSONObject, vararg keys: String) { for (k in keys) if (from.has(k) && !from.isNull(k)) to.put(k, from.get(k)) }
+
+    private fun placeSvg(svgText: String, nm: String, a: JSONObject, defW: Double, defH: Double): String {
+        if (!svgText.contains("<svg")) return "error: svg must be complete <svg ...> markup"
+        val (cw, ch) = canvas()
+        val safe = nm.replace(Regex("[^A-Za-z0-9_]"), "_").ifEmpty { "svg" }
+        val rel = "assets/svg_${safe}_${(System.currentTimeMillis() % 100000)}.png"
+        val f = project.resolve(rel) ?: return "error: bad name"
+        val wf = if (a.has("w")) a.optDouble("w") else defW
+        val hf = if (a.has("h")) a.optDouble("h") else defH
+        val px = try { Svg.render(svgText, f, (wf * cw).toInt(), (hf * ch).toInt()) } catch (e: Throwable) { return "error: SVG not valid: ${e.message}" }
+        val pw = px.substringBefore('x').toDouble(); val ph = px.substringAfter('x').toDouble()
+        val ca = JSONObject().put("track", "image").put("src", rel).put("fit", "contain").put("kbz0", 1.0).put("kbz1", 1.0)
+            .put("w", pw / cw).put("h", ph / ch).put("dur", if (a.has("dur")) a.optDouble("dur") else 3.0)
+        pass(a, ca, "start", "x", "y", "anim", "layer", "opacity", "trans", "transDur", "rot")
+        if (!ca.has("anim")) ca.put("anim", "none")
+        return runTool("add_clip", ca) + " (svg ${px}px)"
+    }
+
+    private fun shapeSvg(a: JSONObject, pw: Int, ph: Int): String {
+        val shape = a.optString("shape", "rect")
+        val (fill, fo) = col(a.optString("fill"), "#2563EB")
+        val has2 = a.optString("fill2").isNotEmpty()
+        val (fill2, _) = col(a.optString("fill2"), fill)
+        val stroke = a.optString("stroke"); val sw = a.optDouble("strokeW", if (stroke.isNotEmpty()) 4.0 else 0.0)
+        val shadow = a.optBoolean("shadow", false)
+        val pad = if (shadow) Math.max(6.0, Math.min(pw, ph) * 0.06) else 0.0
+        val W = pw.toDouble(); val H = ph.toDouble()
+        val iw = W - 2 * pad - sw; val ih = H - 2 * pad - sw
+        val ox = pad + sw / 2; val oy = pad + sw / 2
+        val ang = Math.toRadians(a.optDouble("angle", 90.0))
+        val gx = Math.cos(ang) / 2; val gy = Math.sin(ang) / 2
+        val fillAttr = if (has2) "url(#g)" else fill
+        val defs = if (has2) "<defs><linearGradient id=\"g\" x1=\"${0.5 - gx}\" y1=\"${0.5 - gy}\" x2=\"${0.5 + gx}\" y2=\"${0.5 + gy}\"><stop offset=\"0\" stop-color=\"$fill\"/><stop offset=\"1\" stop-color=\"$fill2\"/></linearGradient></defs>" else ""
+        val st = (if (stroke.isNotEmpty()) " stroke=\"${col(stroke, "#FFFFFF").first}\" stroke-width=\"$sw\"" else "") + " fill-opacity=\"$fo\""
+        val rad = Math.min(iw, ih) * a.optDouble("radius", if (shape == "rounded") 0.2 else 0.0).coerceIn(0.0, 0.5)
+        fun body(dx: Double, dy: Double, fillA: String, extra: String): String = when (shape) {
+            "circle", "ellipse" -> "<ellipse cx=\"${ox + iw / 2 + dx}\" cy=\"${oy + ih / 2 + dy}\" rx=\"${if (shape == "circle") Math.min(iw, ih) / 2 else iw / 2}\" ry=\"${if (shape == "circle") Math.min(iw, ih) / 2 else ih / 2}\" fill=\"$fillA\"$extra/>"
+            "pill" -> "<rect x=\"${ox + dx}\" y=\"${oy + dy}\" width=\"$iw\" height=\"$ih\" rx=\"${Math.min(iw, ih) / 2}\" fill=\"$fillA\"$extra/>"
+            "triangle" -> "<polygon points=\"${ox + iw / 2 + dx},${oy + dy} ${ox + iw + dx},${oy + ih + dy} ${ox + dx},${oy + ih + dy}\" fill=\"$fillA\"$extra/>"
+            "star" -> { val cx = ox + iw / 2 + dx; val cy = oy + ih / 2 + dy; val pts = (0 until 10).joinToString(" ") { i -> val r = if (i % 2 == 0) 1.0 else 0.45; val t = -Math.PI / 2 + i * Math.PI / 5; "${cx + Math.cos(t) * iw / 2 * r},${cy + Math.sin(t) * ih / 2 * r}" }; "<polygon points=\"$pts\" fill=\"$fillA\"$extra/>" }
+            "arrow" -> { val x0 = ox + dx; val y0 = oy + dy; val hh = ih; val bw = iw * 0.62
+                "<polygon points=\"$x0,${y0 + hh * 0.3} ${x0 + bw},${y0 + hh * 0.3} ${x0 + bw},$y0 ${x0 + iw},${y0 + hh / 2} ${x0 + bw},${y0 + hh} ${x0 + bw},${y0 + hh * 0.7} $x0,${y0 + hh * 0.7}\" fill=\"$fillA\"$extra/>" }
+            "line" -> "<rect x=\"${ox + dx}\" y=\"${oy + dy + ih * 0.35}\" width=\"$iw\" height=\"${Math.max(2.0, ih * 0.3)}\" rx=\"${Math.max(1.0, ih * 0.15)}\" fill=\"$fillA\"$extra/>"
+            else -> "<rect x=\"${ox + dx}\" y=\"${oy + dy}\" width=\"$iw\" height=\"$ih\" rx=\"$rad\" fill=\"$fillA\"$extra/>"
+        }
+        val sh = if (shadow) body(pad * 0.5, pad * 0.9, "#000000", " fill-opacity=\"0.28\"") else ""
+        return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$pw\" height=\"$ph\" viewBox=\"0 0 $pw $ph\">$defs$sh${body(0.0, 0.0, fillAttr, st)}</svg>"
+    }
+
+    private fun parseSrt(t: String): JSONArray {
+        val out = JSONArray()
+        fun tm(s: String): Double { val p = s.trim().replace(',', '.').split(":"); return if (p.size == 3) p[0].toDouble() * 3600 + p[1].toDouble() * 60 + p[2].toDouble() else 0.0 }
+        for (blk in t.replace("\r", "").split(Regex("\n\\s*\n"))) {
+            val ls = blk.trim().split("\n")
+            val ti = ls.indexOfFirst { it.contains("-->") }
+            if (ti < 0) continue
+            try { out.put(JSONObject().put("start", tm(ls[ti].substringBefore("-->"))).put("end", tm(ls[ti].substringAfter("-->"))).put("text", ls.drop(ti + 1).joinToString("\n").trim())) } catch (_: Throwable) {}
+        }
+        return out
+    }
+
     private fun runTool(name: String, args: JSONObject): String {
         return try {
             when (name) {
+                "save_plan" -> {
+                    val sc = args.optJSONArray("scenes") ?: return "error: scenes must be an array"
+                    if (sc.length() == 0) return "error: no scenes"
+                    var total = 0.0
+                    for (i in 0 until sc.length()) { val o = sc.optJSONObject(i) ?: continue; if (!o.has("n")) o.put("n", i + 1); if (!o.has("status")) o.put("status", "todo"); total += o.optDouble("dur", 0.0) }
+                    planFile.writeText(args.toString())
+                    planTurn = turnSeq
+                    host.say("\uD83D\uDCCB Plan: ${sc.length()} scenes, ${"%.0f".format(total)}s")
+                    "ok: plan saved, ${sc.length()} scenes, about ${"%.0f".format(total)}s. Now build scene 1 (several tool calls in this reply), then continue."
+                }
+                "update_plan" -> {
+                    val p = plan() ?: return "error: no plan saved yet"
+                    val sc = p.optJSONArray("scenes") ?: return "error: plan has no scenes"
+                    val nn = args.optInt("n", -1)
+                    var hit = false
+                    for (i in 0 until sc.length()) { val o = sc.getJSONObject(i); if (o.optInt("n", i + 1) == nn) { o.put("status", args.optString("status", "done")); if (args.has("note")) o.put("note", args.optString("note")); hit = true } }
+                    if (!hit) return "error: no scene $nn"
+                    planFile.writeText(p.toString())
+                    val left = pendingScenes()
+                    if (left.isEmpty()) "ok: all scenes done. Now run check_timeline and fix its review list." else "ok: scene $nn updated. Still to build: ${left.joinToString(",")}"
+                }
                 "list_files" -> project.list()
                 "media_info" -> {
                     val f = project.resolve(args.optString("path")) ?: return "error: bad path"
                     if (!f.exists()) "error: not found" else Media.info(f).toString()
                 }
                 "download_media" -> {
-                    host.say("⬇️ ${args.optString("path")}")
+                    host.say("\u2B07\uFE0F ${args.optString("path")}")
                     val f = project.resolve(args.optString("path")) ?: return "error: bad path"
                     Http.download(args.optString("url"), f)
                 }
-                "use_tools" -> {
-                    val arr = args.optJSONArray("groups")
-                    val sb = StringBuilder()
-                    if (arr != null) for (i in 0 until arr.length()) {
-                        val g = arr.optString(i).lowercase()
-                        if (GROUP_DOC.containsKey(g)) { groups.add(g); sb.append(g).append(": ").append(GROUP_DOC[g]).append("\n") }
-                        else sb.append("unknown group $g (use graphics, motion, edit, media, effects)\n")
-                    }
-                    if (sb.isEmpty()) "error: pass groups" else "ok, loaded:\n$sb"
+                "search_media" -> {
+                    val (cw, ch) = canvas()
+                    val orient = args.optString("orientation").ifEmpty { if (ch > cw * 1.1) "portrait" else if (cw > ch * 1.1) "landscape" else "square" }
+                    host.say("\uD83D\uDD0E ${args.optString("type")}: ${args.optString("query")}")
+                    MediaSearch.run(project, prefs, args.optString("type"), args.optString("query"), args.optString("source", "auto").ifEmpty { "auto" }.lowercase(),
+                        if (args.has("count")) args.optInt("count") else 5, if (args.has("download")) args.optInt("download") else 2, orient, args.optString("color"))
                 }
                 "add_svg" -> {
-                    val svgText = args.optString("svg")
-                    if (!svgText.contains("<svg")) return "error: svg must be complete <svg ...> markup"
-                    val tl = try { JSONObject(host.exec("get_timeline", JSONObject())) } catch (_: Throwable) { JSONObject() }
-                    val cw = tl.optInt("width", 720); val ch = tl.optInt("height", 1280)
-                    val nm = args.optString("name", "svg").replace(Regex("[^A-Za-z0-9_]"), "_").ifEmpty { "svg" }
-                    val rel = "assets/svg_$nm.png"
-                    val f = project.resolve(rel) ?: return "error: bad name"
-                    val wf = if (args.has("w")) args.optDouble("w") else 1.0
-                    val hf = if (args.has("h")) args.optDouble("h") else 0.0
-                    val px = try { Svg.render(svgText, f, (wf * cw).toInt(), (hf * ch).toInt()) } catch (e: Throwable) { return "error: SVG not valid: ${e.message}" }
-                    val pw = px.substringBefore('x').toDouble(); val ph = px.substringAfter('x').toDouble()
-                    val ca = JSONObject().put("track", "image").put("src", rel).put("fit", "contain").put("kbz0", 1.0).put("kbz1", 1.0)
-                        .put("w", pw / cw).put("h", ph / ch).put("dur", if (args.has("dur")) args.optDouble("dur") else 3.0)
-                    for (k in listOf("start", "x", "y", "anim")) if (args.has(k)) ca.put(k, args.get(k))
-                    if (!ca.has("anim")) ca.put("anim", "none")
-                    host.say("🎨 $nm")
-                    host.exec("add_clip", ca) + " (svg rasterised ${px}px, file $rel)"
+                    var svgText = args.optString("svg")
+                    if (svgText.isEmpty() && args.optString("src").isNotEmpty()) {
+                        val f = project.resolve(args.optString("src")) ?: return "error: bad src"
+                        if (!f.exists()) return "error: file not found: ${args.optString("src")}"
+                        svgText = f.readText()
+                    }
+                    host.say("\uD83C\uDFA8 ${args.optString("name")}")
+                    placeSvg(svgText, args.optString("name", "svg"), args, 1.0, 0.0)
+                }
+                "add_shape" -> {
+                    val (cw, ch) = canvas()
+                    val wf = if (args.has("w")) args.optDouble("w") else 0.5
+                    val hf = if (args.has("h")) args.optDouble("h") else if (args.optString("shape") == "line") 0.01 else 0.2
+                    val pw = (wf * cw).toInt().coerceIn(8, 2048); val ph = (hf * ch).toInt().coerceIn(4, 2048)
+                    val a2 = JSONObject(args.toString()).put("w", wf).put("h", hf)
+                    host.say("\u25FC\uFE0F ${args.optString("shape")}")
+                    placeSvg(shapeSvg(args, pw, ph), "shape", a2, wf, hf)
+                }
+                "add_background" -> {
+                    val (cw, ch) = canvas()
+                    val (c1, _) = col(args.optString("color"), "#0F172A")
+                    val has2 = args.optString("color2").isNotEmpty()
+                    val (c2, _) = col(args.optString("color2"), c1)
+                    val style = args.optString("style", if (has2) "linear" else "solid")
+                    val ang = Math.toRadians(args.optDouble("angle", 90.0)); val gx = Math.cos(ang) / 2; val gy = Math.sin(ang) / 2
+                    val pw = Math.min(cw, 1080); val ph = (pw.toDouble() * ch / cw).toInt()
+                    val fill = if (style == "solid" || !has2) c1 else "url(#g)"
+                    val grad = if (style == "radial" && has2) "<radialGradient id=\"g\" cx=\"0.5\" cy=\"0.45\" r=\"0.75\"><stop offset=\"0\" stop-color=\"$c1\"/><stop offset=\"1\" stop-color=\"$c2\"/></radialGradient>"
+                        else if (has2) "<linearGradient id=\"g\" x1=\"${0.5 - gx}\" y1=\"${0.5 - gy}\" x2=\"${0.5 + gx}\" y2=\"${0.5 + gy}\"><stop offset=\"0\" stop-color=\"$c1\"/><stop offset=\"1\" stop-color=\"$c2\"/></linearGradient>" else ""
+                    val sp = Math.max(24, pw / 18)
+                    val pat = when (args.optString("pattern", "none")) {
+                        "dots" -> "<defs><pattern id=\"p\" width=\"$sp\" height=\"$sp\" patternUnits=\"userSpaceOnUse\"><circle cx=\"${sp / 2}\" cy=\"${sp / 2}\" r=\"${Math.max(2, sp / 12)}\" fill=\"#FFFFFF\" fill-opacity=\"0.10\"/></pattern></defs><rect width=\"$pw\" height=\"$ph\" fill=\"url(#p)\"/>"
+                        "grid" -> "<defs><pattern id=\"p\" width=\"$sp\" height=\"$sp\" patternUnits=\"userSpaceOnUse\"><path d=\"M $sp 0 L 0 0 0 $sp\" fill=\"none\" stroke=\"#FFFFFF\" stroke-opacity=\"0.09\" stroke-width=\"1.5\"/></pattern></defs><rect width=\"$pw\" height=\"$ph\" fill=\"url(#p)\"/>"
+                        "lines" -> "<defs><pattern id=\"p\" width=\"$sp\" height=\"$sp\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"${Math.max(2, sp / 8)}\" height=\"$sp\" fill=\"#FFFFFF\" fill-opacity=\"0.07\"/></pattern></defs><rect width=\"$pw\" height=\"$ph\" fill=\"url(#p)\"/>"
+                        else -> ""
+                    }
+                    val svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$pw\" height=\"$ph\" viewBox=\"0 0 $pw $ph\"><defs>$grad</defs><rect width=\"$pw\" height=\"$ph\" fill=\"$fill\"/>$pat</svg>"
+                    val a2 = JSONObject().put("w", 1.0).put("h", 1.0).put("layer", -9).put("anim", "none")
+                    pass(args, a2, "start", "dur", "trans", "transDur")
+                    host.say("\uD83C\uDFA8 background")
+                    placeSvg(svg, "bg", a2, 1.0, 1.0)
+                }
+                "add_lower_third" -> {
+                    val (cw, ch) = canvas()
+                    val short = Math.min(cw, ch).toDouble()
+                    val start = if (args.has("start")) args.optDouble("start") else 0.0
+                    val dur = if (args.has("dur")) args.optDouble("dur") else 4.0
+                    val y = if (args.has("y")) args.optDouble("y") else 0.82
+                    val sub = args.optString("subtitle")
+                    val bh = (short * (if (sub.isEmpty()) 0.13 else 0.2)) / ch
+                    val bwf = 0.9
+                    val pw = (bwf * cw).toInt(); val ph = (bh * ch).toInt()
+                    val (c, co) = col(args.optString("color"), "#0F172A"); val (ac, _) = col(args.optString("accent"), "#22D3EE")
+                    val svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"$pw\" height=\"$ph\" viewBox=\"0 0 $pw $ph\"><rect width=\"$pw\" height=\"$ph\" rx=\"${ph * 0.12}\" fill=\"$c\" fill-opacity=\"${Math.min(0.92, co)}\"/><rect width=\"${Math.max(8.0, pw * 0.015)}\" height=\"$ph\" rx=\"4\" fill=\"$ac\"/></svg>"
+                    val a2 = JSONObject().put("w", bwf).put("h", bh).put("x", 0.5).put("y", y).put("start", start).put("dur", dur).put("anim", "slide-left")
+                    val r1 = placeSvg(svg, "lt", a2, bwf, bh)
+                    val tc = args.optString("textColor", "#FFFFFF")
+                    val ts = JSONObject().put("track", "text").put("text", args.optString("title")).put("start", start + 0.1).put("dur", dur - 0.1).put("size", Math.round(short * 0.055).toInt())
+                        .put("color", tc).put("align", "left").put("w", 0.78).put("x", 0.5 + 0.02).put("y", if (sub.isEmpty()) y else y - bh * 0.18).put("anim", "slide-up").put("weight", "bold")
+                    val r2 = runTool("add_clip", ts)
+                    var r3 = ""
+                    if (sub.isNotEmpty()) r3 = runTool("add_clip", JSONObject().put("track", "text").put("text", sub).put("start", start + 0.25).put("dur", dur - 0.25).put("size", Math.round(short * 0.036).toInt())
+                        .put("color", "#CBD5E1").put("align", "left").put("w", 0.78).put("x", 0.52).put("y", y + bh * 0.22).put("anim", "fade").put("weight", "normal"))
+                    "lower third: $r1 | $r2 | $r3"
+                }
+                "add_captions" -> {
+                    val (cw, ch) = canvas()
+                    val short = Math.min(cw, ch).toDouble()
+                    val items = args.optJSONArray("items") ?: (if (args.optString("srt").isNotEmpty()) parseSrt(args.optString("srt")) else null) ?: return "error: pass items or srt"
+                    val size = if (args.has("size")) args.optInt("size") else Math.round(short * 0.065).toInt()
+                    var okN = 0; var last = ""
+                    for (i in 0 until Math.min(80, items.length())) {
+                        val it = items.optJSONObject(i) ?: continue
+                        val st = it.optDouble("start", -1.0); val en = it.optDouble("end", -1.0); val tx = it.optString("text")
+                        if (st < 0 || en <= st || tx.isBlank()) { last = "item $i invalid (need start, end > start, text)"; continue }
+                        val c = JSONObject().put("track", "text").put("text", tx).put("start", st).put("dur", en - st).put("size", size)
+                            .put("color", args.optString("color", "#FFFFFF")).put("stroke", Math.max(2, size / 8)).put("strokeColor", args.optString("strokeColor", "#000000"))
+                            .put("y", if (args.has("y")) args.optDouble("y") else 0.76).put("w", 0.88).put("align", "center").put("anim", args.optString("anim", "fade")).put("weight", "bold")
+                        if (args.optString("bg").isNotEmpty()) c.put("bg", args.optString("bg"))
+                        val r = runTool("add_clip", c)
+                        if (r.startsWith("error")) last = r else okN++
+                    }
+                    "ok: $okN captions added" + (if (last.isNotEmpty()) " ($last)" else "")
+                }
+                "add_text_sequence" -> {
+                    val (cw, ch) = canvas()
+                    val short = Math.min(cw, ch).toDouble()
+                    val lines = args.optJSONArray("lines") ?: return "error: lines must be an array of strings"
+                    val start = if (args.has("start")) args.optDouble("start") else 0.0
+                    val step = if (args.has("step")) args.optDouble("step") else 0.6
+                    val hold = if (args.has("hold")) args.optDouble("hold") else 2.0
+                    val n = lines.length()
+                    val end = start + step * (n - 1) + hold
+                    val y0 = if (args.has("y")) args.optDouble("y") else 0.35
+                    val ys = if (args.has("yStep")) args.optDouble("yStep") else 0.1
+                    var okN = 0; var last = ""
+                    for (i in 0 until n) {
+                        val st = start + i * step
+                        val c = JSONObject().put("track", "text").put("text", lines.optString(i)).put("start", st).put("dur", Math.max(0.3, end - st))
+                            .put("size", if (args.has("size")) args.optInt("size") else Math.round(short * 0.06).toInt()).put("color", args.optString("color", "#FFFFFF"))
+                            .put("y", y0 + i * ys).put("anim", args.optString("anim", "slide-up")).put("align", args.optString("align", "center")).put("weight", "bold")
+                        if (args.has("stroke")) c.put("stroke", args.optDouble("stroke"))
+                        if (args.optString("bg").isNotEmpty()) c.put("bg", args.optString("bg"))
+                        val r = runTool("add_clip", c)
+                        if (r.startsWith("error")) last = r else okN++
+                    }
+                    "ok: $okN lines added, they stay until ${"%.1f".format(end)}s" + (if (last.isNotEmpty()) " ($last)" else "")
                 }
                 "add_clip" -> {
                     val src = args.optString("src")
@@ -406,11 +800,10 @@ RULES
                         if (mi.optBoolean("hasAudio", false)) args.put("hasAudio", true)
                         if (mi.optInt("width") > 0) { args.put("srcW", mi.optInt("width")); args.put("srcH", mi.optInt("height")) }
                     }
-                    host.say("➕ ${args.optString("track")}")
                     host.exec(name, args)
                 }
                 "get_timeline", "set_canvas", "add_track", "update_clip", "delete_clip", "check_timeline", "render_video", "set_keyframes", "split_clip", "duplicate_clip" -> {
-                    if (name == "render_video") host.say("🎬 render...")
+                    if (name == "render_video") host.say("\uD83C\uDFAC render...")
                     host.exec(name, args)
                 }
                 else -> "error: unknown tool $name"
@@ -420,10 +813,9 @@ RULES
         }
     }
 
-    /** Runs on a background thread. Returns final assistant text. */
     /** Add a new user message and run the turn. On failure history is kept so resume() continues the same turn. */
     fun send(userText: String): String {
-        groups.clear(); autoGroups(userText)
+        turnSeq++
         history.add(JSONObject().put("role", "user").put("content", userText))
         save()
         return loop()
@@ -436,44 +828,75 @@ RULES
         return r == "user" || r == "tool"
     }
 
-    /** Continue the same turn after an error: completed tool calls are in history and are never re-run. */
-    fun resume(): String = loop()
+    fun resume(): String { turnSeq++; return loop() }
 
     class EmptyReplyException(msg: String) : RuntimeException(msg)
     class CancelledException : RuntimeException("stopped")
 
+    private fun nudge(text: String) { history.add(JSONObject().put("role", "user").put("content", NUDGE + text)); save() }
+
     private fun loop(): String {
         var steps = 0
-        var empties = 0
+        var nudges = 0
+        var contNudges = 0
+        var netFails = 0
+        thinkOverride = ""
+        beat()
         val myGen = ++turnGen
-        while (steps < 20) {
+        while (steps < 90) {
             if (turnGen != myGen) throw CancelledException()
             steps++
-            host.progress("🤔 thinking… (step $steps)")
+            host.progress("\uD83E\uDD14 thinking\u2026 (step $steps)")
             DebugLog.log("model call step=$steps history=${history.size}")
-            val m = callModel()
+            val m = try { callModel() } catch (e: java.io.IOException) {
+                if (turnGen != myGen) throw CancelledException()
+                netFails++
+                DebugLog.log("model call failed ($netFails/4): ${e.javaClass.simpleName}: ${e.message}")
+                if (e is HttpStatusException && e.code in 400..499 && e.code != 429 && e.code != 408) throw e
+                if (netFails > 4) throw e
+                host.progress("\u21BB model call failed (${(e.message ?: "").take(60)}), continuing automatically ($netFails/4)")
+                var w = 6; while (w > 0) { if (turnGen != myGen) throw CancelledException(); Thread.sleep(1000); w-- }
+                continue
+            }
+            netFails = 0
+            beat()
             if (turnGen != myGen) throw CancelledException()
             val content = if (m.isNull("content")) "" else m.optString("content", "")
             val calls = m.optJSONArray("tool_calls")
             val finish = m.optString("_finish", "")
-            if ((calls == null || calls.length() == 0) && content.isBlank()) {
-                val why = "empty model reply (finish=$finish" + (if (m.has("_reasoning")) ", it only sent reasoning text" else "") + ")"
-                DebugLog.log(why)
-                empties++
-                if (empties <= 2) {
-                    host.progress("⚠️ empty reply from the model, asking again ($empties/2)")
-                    Thread.sleep(1200)
+            val noCalls = calls == null || calls.length() == 0
+            if (noCalls && (content.isBlank() || finish == "length")) {
+                val why = (if (content.isBlank()) "reasoning only or empty" else "cut off by the token limit") + " (finish=$finish, reasoning ${m.optString("_reasoning", "").length} chars)"
+                DebugLog.log("no usable reply: $why")
+                nudges++
+                if (nudges >= 2 && prefs.effort != "off") { thinkOverride = "off"; host.progress("thinking switched off for this turn") }
+                if (nudges <= 6) {
+                    host.progress("\u21BB the model only thought or was cut off, telling it to act ($nudges/6)")
+                    nudge("Your last reply had no tool calls (" + (if (content.isBlank()) "only thinking" else "it was cut off") + "). Stop planning. Think in at most 5 lines, then act now with tool calls: " +
+                        (if (plan() == null) "save a compact storyboard with save_plan (short phrases), then build scene 1. " else "build the next pending scene (pending: ${pendingScenes().joinToString(",")}). ") +
+                        "Send 6-15 tool calls in one reply. No long text.")
+                    Thread.sleep(800)
                     continue
                 }
-                val r = m.optString("_reasoning", "")
-                if (r.isNotBlank()) { save(); return "(the model sent no answer, only its reasoning)\n" + r.take(1200) }
-                throw EmptyReplyException(why + ". Try another model in settings, or press Retry.")
+                save()
+                throw EmptyReplyException("The model keeps answering with only thinking ($why). Try a model without long reasoning, lower the reasoning effort in Settings, or press Retry.")
             }
             val am = JSONObject().put("role", "assistant").put("content", content)
-            if (calls != null && calls.length() > 0) am.put("tool_calls", calls)
+            if (!noCalls) am.put("tool_calls", calls)
             history.add(am)
-            if (calls == null || calls.length() == 0) { save(); DebugLog.log("final reply ${content.length} chars"); return content }
-            for (i in 0 until calls.length()) {
+            if (noCalls) {
+                val left = pendingScenes()
+                if (planTurn == turnSeq && left.isNotEmpty() && contNudges < 3) {
+                    contNudges++
+                    DebugLog.log("plan has pending scenes ${left}, continuing ($contNudges/3)")
+                    host.progress("\u21BB scenes ${left.joinToString(",")} still to build, continuing")
+                    nudge("Scenes ${left.joinToString(",")} of your plan are still not built. Continue now with tool calls (do not ask, do not summarise). When all are done run check_timeline.")
+                    save()
+                    continue
+                }
+                save(); DebugLog.log("final reply ${content.length} chars"); return content
+            }
+            for (i in 0 until calls!!.length()) {
                 if (turnGen != myGen) throw CancelledException()
                 val call = calls.getJSONObject(i)
                 val fn = call.getJSONObject("function")
@@ -481,19 +904,20 @@ RULES
                 val rawArgs = fn.optString("arguments", "{}").ifBlank { "{}" }
                 val cid = call.optString("id")
                 val parsed = try { JSONObject(rawArgs) } catch (_: Throwable) { null }
-                host.progress("🔧 $name")
+                host.progress("\uD83D\uDD27 $name"); beat()
                 var res = if (cid.isNotEmpty() && done.containsKey(cid)) done[cid]!!
                     else if (parsed == null) "error: the arguments of this tool call were not valid JSON (finish=$finish, ${rawArgs.length} chars, probably cut off). Send smaller pieces, for example a simpler SVG."
                     else runTool(name, parsed)
                 if (cid.isNotEmpty()) done[cid] = res
                 DebugLog.log("tool $name -> ${res.take(160)}")
-                if (res.length > 6000) res = res.take(6000) + "\n...(truncated)"
+                if (res.length > 7000) res = res.take(7000) + "\n...(truncated)"
                 history.add(JSONObject().put("role", "tool").put("tool_call_id", call.optString("id")).put("content", res))
             }
             save()
         }
         save()
-        return "(stopped after too many steps; the work done so far is in the timeline)"
+        val left = pendingScenes()
+        return "(stopped after 90 steps." + (if (left.isNotEmpty()) " Scenes ${left.joinToString(",")} are still to build: send 'continue'." else "") + " The work done so far is in the timeline.)"
     }
 
     fun cancel() { turnGen++ }
