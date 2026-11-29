@@ -24,6 +24,33 @@ jobs:
         env:
           KS_B64: ${{ secrets.KEYSTORE_B64 }}
         run: echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/reelcode.jks"
+      - name: Fetch fonts (OFL, google/fonts pinned)
+        run: |
+          set -e
+          mkdir -p app/src/main/assets/fonts
+          B=https://raw.githubusercontent.com/google/fonts/5026800714d07231937d92eb4cceabf06e05d74e/ofl
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Tajawal-Regular.ttf "$B/tajawal/Tajawal-Regular.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Tajawal-Bold.ttf "$B/tajawal/Tajawal-Bold.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Almarai-Regular.ttf "$B/almarai/Almarai-Regular.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Almarai-Bold.ttf "$B/almarai/Almarai-Bold.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Amiri-Regular.ttf "$B/amiri/Amiri-Regular.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Amiri-Bold.ttf "$B/amiri/Amiri-Bold.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/IBMPlexSansArabic-Regular.ttf "$B/ibmplexsansarabic/IBMPlexSansArabic-Regular.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/IBMPlexSansArabic-Bold.ttf "$B/ibmplexsansarabic/IBMPlexSansArabic-Bold.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Cairo-VF.ttf "$B/cairo/Cairo%5Bslnt%2Cwght%5D.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/ElMessiri-VF.ttf "$B/elmessiri/ElMessiri%5Bwght%5D.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/BebasNeue-Regular.ttf "$B/bebasneue/BebasNeue-Regular.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Pacifico-Regular.ttf "$B/pacifico/Pacifico-Regular.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Lobster-Regular.ttf "$B/lobster/Lobster-Regular.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Anton-Regular.ttf "$B/anton/Anton-Regular.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Poppins-Regular.ttf "$B/poppins/Poppins-Regular.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Poppins-Bold.ttf "$B/poppins/Poppins-Bold.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Montserrat-VF.ttf "$B/montserrat/Montserrat%5Bwght%5D.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Oswald-VF.ttf "$B/oswald/Oswald%5Bwght%5D.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/PlayfairDisplay-VF.ttf "$B/playfairdisplay/PlayfairDisplay%5Bwght%5D.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/Caveat-VF.ttf "$B/caveat/Caveat%5Bwght%5D.ttf"
+          curl -fsSL --retry 3 -o app/src/main/assets/fonts/DancingScript-VF.ttf "$B/dancingscript/DancingScript%5Bwght%5D.ttf"
+          ls -l app/src/main/assets/fonts
       - name: Build release APK
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/reelcode.jks
