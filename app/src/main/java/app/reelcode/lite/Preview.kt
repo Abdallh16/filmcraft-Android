@@ -72,6 +72,7 @@ class AudioPreview(private val projectDir: File, private val handler: Handler) {
                 val start = c.optDouble("start", 0.0)
                 val end = start + c.optDouble("dur", 0.0)
                 if (end <= t0) continue
+                if (clipKind(tr, c) == "image" || c.optDouble("speed", 1.0) != 1.0) continue
                 val f = File(projectDir, c.optString("src"))
                 if (!f.exists()) continue
                 val delay = Math.max(0.0, start - t0)
