@@ -7,6 +7,27 @@ import org.json.JSONObject
 import java.io.File
 
 /** Source of truth for the edit: canvas + tracks + clips. Mutated on the UI thread only. */
+fun clipKind(tr: JSONObject, c: JSONObject): String = c.optString("kind").ifEmpty { tr.optString("type") }
+
+fun extKind(src: String): String {
+    val n = src.lowercase()
+    return when {
+        n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png") || n.endsWith(".webp") || n.endsWith(".bmp") || n.endsWith(".gif") -> "image"
+        n.endsWith(".mp3") || n.endsWith(".m4a") || n.endsWith(".aac") || n.endsWith(".wav") || n.endsWith(".ogg") || n.endsWith(".flac") || n.endsWith(".opus") -> "audio"
+        else -> "video"
+    }
+}
+
+/** Source seconds needed vs available: clamp video/audio duration to the source length. */
+fun clampMediaDur(c: JSONObject) {
+    val src = c.optDouble("srcDur", 0.0)
+    if (src > 0) {
+        val sp = Math.max(0.1, c.optDouble("speed", 1.0))
+        val max = Math.max(0.2, (src - c.optDouble("in", 0.0)) / sp)
+        if (c.optDouble("dur", 0.0) > max) c.put("dur", max)
+    }
+}
+
 class Timeline(private val project: Project) {
     var root = JSONObject()
     private val file = File(project.dir.parentFile, "timeline.json")
@@ -129,7 +150,21 @@ class Timeline(private val project: Project) {
         n.put("start", t)
         n.put("dur", s + d - t)
         if (c.has("src") && (p.first.optString("type") == "video" || p.first.optString("type") == "audio"))
-            n.put("in", c.optDouble("in", 0.0) + (t - s))
+            n.put("in", c.optDouble("in", 0.0) + (t - s) * c.optDouble("speed", 1.0))
+        val kf = c.optJSONObject("kf")
+        if (kf != null) {
+            val nk = JSONObject(); val ok = JSONObject()
+            for (p in kf.keys()) {
+                val arr = kf.getJSONArray(p); val a1 = JSONArray(); val a2 = JSONArray()
+                for (i in 0 until arr.length()) {
+                    val k = arr.getJSONObject(i)
+                    if (k.optDouble("t") <= t - s) a1.put(k)
+                    val k2 = JSONObject(k.toString()); k2.put("t", Math.max(0.0, k.optDouble("t") - (t - s))); a2.put(k2)
+                }
+                ok.put(p, a1); nk.put(p, a2)
+            }
+            c.put("kf", ok); n.put("kf", nk)
+        }
         c.put("dur", t - s)
         p.first.getJSONArray("clips").put(n)
         save()
@@ -170,7 +205,7 @@ class Timeline(private val project: Project) {
                 clips++
                 val c = cs.getJSONObject(j)
                 val id = c.optString("id")
-                val type = tr.optString("type")
+                val type = clipKind(tr, c)
                 if (type != "text") {
                     val src = c.optString("src")
                     val f = project.resolve(src)
@@ -219,10 +254,14 @@ object Media {
 }
 
 private val CLIP_KEYS = listOf("src", "text", "start", "dur", "in", "srcDur", "hasAudio", "srcW", "srcH", "x", "y", "w", "h", "scale",
-    "fit", "anim", "color", "bg", "size", "weight", "volume")
+    "fit", "anim", "color", "bg", "size", "weight", "volume", "kind", "speed", "rot", "opacity",
+    "kbz0", "kbz1", "kbx0", "kbx1", "kby0", "kby1", "trans", "transDur", "bright", "contrast", "sat",
+    "align", "stroke", "strokeColor", "kf", "filter")
+
+private val MUTATING = listOf("add_track", "set_canvas", "add_clip", "update_clip", "delete_clip", "set_keyframes", "split_clip", "duplicate_clip")
 
 fun Timeline.tool(name: String, a: JSONObject): String {
-    if (name in listOf("add_track", "set_canvas", "add_clip", "update_clip", "delete_clip")) snapshot()
+    if (name in MUTATING) snapshot()
     return when (name) {
         "get_timeline" -> root.toString()
         "check_timeline" -> check()
@@ -241,28 +280,78 @@ fun Timeline.tool(name: String, a: JSONObject): String {
         }
         "add_clip" -> {
             val key = a.optString("track")
-            val tr = track(key) ?: firstTrackOfType(key) ?: (if (key in listOf("video", "image", "text", "audio")) addTrack(key) else null)
-                ?: return "error: unknown track '$key'"
-            val type = tr.optString("type")
+            val src = a.optString("src")
+            val kind = if (src.isNotEmpty()) (a.optString("kind").takeIf { it in listOf("image", "video", "audio") } ?: extKind(src))
+                else if (a.optString("text").isNotEmpty()) "text" else (track(key)?.optString("type") ?: key)
+            var tr = track(key)
+            if (tr == null || tr.optString("type") != kind) tr = firstTrackOfType(kind) ?: (if (kind in listOf("video", "image", "text", "audio")) addTrack(kind) else null)
+            if (tr == null) return "error: unknown track '$key'"
             val f = JSONObject()
             for (k in CLIP_KEYS) if (a.has(k) && !a.isNull(k)) f.put(k, a.get(k))
-            if (type == "text" && f.optString("text").isEmpty()) return "error: text clip needs text"
-            if (type != "text" && f.optString("src").isEmpty()) return "error: $type clip needs src"
-            if (!f.has("start")) {
+            f.put("kind", kind)
+            if (kind == "text" && f.optString("text").isEmpty()) return "error: text clip needs text"
+            if (kind != "text" && f.optString("src").isEmpty()) return "error: $kind clip needs src"
+            if (f.has("start")) {
+                // idempotent: the same media or text at the same start already exists
+                for (i in 0 until tracks().length()) {
+                    val cs = tracks().getJSONObject(i).getJSONArray("clips")
+                    for (j in 0 until cs.length()) {
+                        val o = cs.getJSONObject(j)
+                        if (clipKind(tracks().getJSONObject(i), o) == kind && o.optString("src") == f.optString("src") &&
+                            o.optString("text") == f.optString("text") && Math.abs(o.optDouble("start") - f.optDouble("start")) < 0.02)
+                            return "ok: clip ${o.optString("id")} already exists with these values, nothing added"
+                    }
+                }
+            } else {
                 var end = 0.0
                 val cs = tr.getJSONArray("clips")
                 for (i in 0 until cs.length()) end = Math.max(end, cs.getJSONObject(i).optDouble("start") + cs.getJSONObject(i).optDouble("dur"))
                 f.put("start", end)
             }
+            if (kind == "image" && !f.has("kbz1") && !f.has("anim")) { f.put("kbz0", 1.0); f.put("kbz1", 1.12) }
+            if (kind == "video" || kind == "audio") clampMediaDur(f)
             val c = addClip(tr.optString("id"), f) ?: return "error: add failed"
-            "ok: clip ${c.optString("id")} on ${tr.optString("name")} start ${c.optDouble("start")} dur ${c.optDouble("dur")}"
+            "ok: clip ${c.optString("id")} (${kind}) on ${tr.optString("name")} start ${c.optDouble("start")} dur ${c.optDouble("dur")}"
         }
         "update_clip" -> {
             val p = findClip(a.optString("id")) ?: return "error: clip not found"
             val fields = a.optJSONObject("fields") ?: return "error: fields missing"
-            for (k in CLIP_KEYS) if (fields.has(k) && !fields.isNull(k)) p.second.put(k, fields.get(k))
+            for (k in CLIP_KEYS) if (fields.has(k) && !fields.isNull(k) && k != "kind") p.second.put(k, fields.get(k))
+            val kd = clipKind(p.first, p.second)
+            if (kd == "video" || kd == "audio") clampMediaDur(p.second)
+            if (p.second.optDouble("dur", 1.0) < 0.1) p.second.put("dur", 0.1)
             save()
             "ok: updated ${a.optString("id")}"
+        }
+        "set_keyframes" -> {
+            val p = findClip(a.optString("clip")) ?: return "error: clip not found"
+            val prop = a.optString("prop")
+            if (prop !in listOf("x", "y", "scale", "rot", "opacity")) return "error: prop must be x, y, scale, rot or opacity"
+            val keys = a.optJSONArray("keys") ?: return "error: keys missing"
+            val list = ArrayList<JSONObject>()
+            for (i in 0 until keys.length()) {
+                val k = keys.optJSONObject(i) ?: continue
+                if (!k.has("t") || !k.has("v")) continue
+                list.add(JSONObject().put("t", k.optDouble("t")).put("v", k.optDouble("v")).put("e", k.optString("e", k.optString("ease", "inout"))))
+            }
+            list.sortBy { it.optDouble("t") }
+            val kf = p.second.optJSONObject("kf") ?: JSONObject()
+            if (list.isEmpty()) kf.remove(prop) else kf.put(prop, JSONArray(list))
+            p.second.put("kf", kf)
+            save()
+            "ok: ${list.size} keyframes on $prop of ${a.optString("clip")} (t = seconds from the clip start)"
+        }
+        "split_clip" -> {
+            val id = split(a.optString("id"), a.optDouble("at", -1.0)) ?: return "error: cannot split there (at must be inside the clip, absolute timeline seconds)"
+            "ok: new clip $id"
+        }
+        "duplicate_clip" -> {
+            val p = findClip(a.optString("id")) ?: return "error: clip not found"
+            val n = JSONObject(p.second.toString())
+            n.put("id", nextId("c"))
+            n.put("start", if (a.has("start")) a.optDouble("start") else p.second.optDouble("start") + p.second.optDouble("dur"))
+            p.first.getJSONArray("clips").put(n); save()
+            "ok: clip ${n.optString("id")}"
         }
         "delete_clip" -> if (deleteClip(a.optString("id"))) "ok: deleted" else "error: clip not found"
         else -> "error: unknown tool $name"
