@@ -1167,7 +1167,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         else if (e is HttpStatusException && e.code == 429) "المزوّد يحدّ عدد الطلبات (429). انتظر قليلاً ثم اضغط إعادة المحاولة، سيكمل من حيث توقف دون تكرار."
         else if (e is Agent.EmptyReplyException) "النموذج أرسل رداً فارغاً. جرّب إعادة المحاولة أو نموذجاً آخر."
         else "حدث خطأ أثناء الاتصال بالنموذج. المشروع محفوظ."
-        addActionBubble("$ar\n(${e.javaClass.simpleName}: ${e.message})", "إعادة المحاولة / Retry" to { onSend(text) }, "Debug log" to { showDebug() })
+        addActionBubble("$ar\n${Think.describe(e)}\n(${e.javaClass.simpleName}: ${e.message})", "إعادة المحاولة / Retry" to { onSend(text) }, "Debug log" to { showDebug() })
     }
 
     private fun showDebug() {
@@ -1597,7 +1597,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         col.addView(limInfo)
         val ctxOv = field("Context length override (leave empty = automatic)", if (prefs.ctxOverride > 0) prefs.ctxOverride.toString() else "", false)
         val outOv = field("Max output tokens override (leave empty = automatic)", if (prefs.outOverride > 0) prefs.outOverride.toString() else "", false)
-        val eff = field("Thinking: off, low, high, or auto (provider default). Low or off is faster for building videos.", prefs.effort, false)
+        val eff = field("Thinking level: smart (default, the app picks per step), off, low, medium, high. High = deep reasoning with a long time limit (up to 15 min per step), low/off = fast.", prefs.effort, false)
         val sep = TextView(this); sep.text = "Free media sources (optional keys, typed here only). Openverse, Wikimedia and Iconify need no key."; sep.textSize = 12f; sep.setPadding(0, dp(12), 0, 0); col.addView(sep)
         val kPexels = field("Pexels API key (photos + videos)", prefs.keyOf("pexels"), true)
         val kPixabay = field("Pixabay API key (photos + videos)", prefs.keyOf("pixabay"), true)
@@ -1639,7 +1639,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                 prefs.baseUrl = base.text.toString(); prefs.apiKey = key.text.toString(); prefs.model = model.text.toString()
                 prefs.ctxOverride = ctxOv.text.toString().trim().toIntOrNull() ?: 0
                 prefs.outOverride = outOv.text.toString().trim().toIntOrNull() ?: 0
-                prefs.effort = eff.text.toString()
+                prefs.effort = Think.norm(eff.text.toString())
                 prefs.visionOn = vOn.text.toString().trim().lowercase() != "off"; prefs.visionBase = vBase.text.toString(); prefs.visionKey = vKey.text.toString(); prefs.visionModel = vModel.text.toString()
                 prefs.setKey("pexels", kPexels.text.toString()); prefs.setKey("pixabay", kPixabay.text.toString())
                 prefs.setKey("unsplash", kUnsplash.text.toString()); prefs.setKey("freesound", kFreesound.text.toString()); prefs.setKey("giphy", kGiphy.text.toString())
