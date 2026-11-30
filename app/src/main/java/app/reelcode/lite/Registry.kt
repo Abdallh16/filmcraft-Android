@@ -51,6 +51,7 @@ object Registry {
         return out
     }
 
+    fun elementNames(): List<String> = items("elements").map { it.second.optString("name") }.filter { it.isNotEmpty() }
     fun transitionNames(): List<String> = items("transitions").map { it.second.optString("name") }.filter { it.isNotEmpty() }
     fun transition(name: String): JSONObject? = items("transitions").firstOrNull { it.second.optString("name") == name }?.second
     fun element(name: String): Pair<File, JSONObject>? = items("elements").firstOrNull { it.second.optString("name").equals(name, true) }
@@ -199,7 +200,7 @@ object Registry {
     } catch (_: Throwable) { null }
 
     // ---------------------------------------------------------------- creative library (bundled data, written once per version)
-    private const val CREATIVE_VERSION = 4
+    private const val CREATIVE_VERSION = 5
     private var seeded = false
     private fun seedCreative() {
         if (seeded) return
