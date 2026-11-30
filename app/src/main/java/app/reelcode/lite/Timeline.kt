@@ -290,7 +290,7 @@ class Timeline(val project: Project) {
         val warns = lint()
         val head = "canvas ${width}x$height @${fps}fps, ${"%.1f".format(duration())}s, ${a.length()} tracks, $clips clips"
         val sb = StringBuilder()
-        if (problems.isEmpty()) sb.append("ok: $head") else sb.append("problems: $head\n" + problems.joinToString("\n"))
+        if (problems.isEmpty()) sb.append("ok: $head") else sb.append("BLOCKING problems: $head\n" + problems.joinToString("\n"))
         if (warns.isNotEmpty()) sb.append("\nREVIEW (fix these, then check again):\n- " + warns.take(25).joinToString("\n- "))
         else if (problems.isEmpty()) sb.append("\nREVIEW: no layout, pacing or coverage issues found.")
         return sb.toString()
@@ -356,6 +356,39 @@ class Timeline(val project: Project) {
         } else if (dur > 0 && vis.isEmpty()) w.add("nothing but text on a black background; add backgrounds (add_background) and graphics")
         if (dur > 8 && audioClips == 0 && !videoAudio) w.add("no sound at all; add a music bed (search_media type audio, then add_clip audio with fadeIn, fadeOut, duck)")
         if (dur > 20 && vis.size < dur / 8) w.add("only ${vis.size} visual clips in ${"%.0f".format(dur)}s; change the visual at least every 6 s")
+        // ---- sacred text lock, style bible, voice length
+        try {
+            val base = project.dir.parentFile
+            val ut = File(base, "usertext.txt"); val userRaw = if (ut.exists()) ut.readText() else ""
+            fun norm(t: String) = t.replace("\u0640", "").replace(Regex("[\\u200B-\\u200F\\u202A-\\u202E]"), "").replace(Regex("\\s+"), " ").trim()
+            fun nodia(t: String) = t.replace(Regex("[\\u064B-\\u065F\\u0670\\u06D6-\\u06ED]"), "")
+            val userN = norm(userRaw); val userND = nodia(userN)
+            val sty = File(base, "style.json"); val sj = if (sty.exists()) try { JSONObject(sty.readText()) } catch (_: Throwable) { null } else null
+            val pal = HashSet<String>(); sj?.optJSONArray("palette")?.let { for (i in 0 until it.length()) pal.add(it.optString(i).trim().lowercase().removePrefix("#").takeLast(6)) }
+            val fonts = HashSet<String>(); sj?.let { listOf("titleFont", "bodyFont").forEach { k -> if (it.optString(k).isNotEmpty()) fonts.add(it.optString(k).lowercase()) } }
+            val a2 = tracks(); var warnedStyle = 0
+            for (i in 0 until a2.length()) { val tr = a2.getJSONObject(i); val cs = tr.getJSONArray("clips")
+                for (j in 0 until cs.length()) { val c = cs.getJSONObject(j); if (clipKind(tr, c) != "text") continue
+                    val txt = c.optString("text"); val id = c.optString("id"); val tn = norm(txt)
+                    if (c.optBoolean("verbatim", false)) {
+                        if (tn.isNotEmpty() && !userN.contains(tn)) {
+                            if (userND.contains(nodia(tn))) w.add("BLOCKING $id: verbatim text differs from the user's text only in diacritics (tashkeel). Use the user's exact characters.")
+                            else w.add("BLOCKING $id: verbatim text is not found in anything the user typed or attached. Remove it or ask the user for the exact text; never write sacred text from memory.")
+                        }
+                    } else if (Regex("[\\uFD3E\\uFD3F]|قال (?:الله )?تعالى|قال رسول الله|صلى الله عليه وسلم|\\u06DD").containsMatchIn(txt) && !userN.contains(tn)) {
+                        w.add("$id: looks like a verse, hadith or quotation that the user did not provide. Ask for the exact text and set verbatim true, or remove it.")
+                    }
+                    if (sj != null && warnedStyle < 4) {
+                        val col = c.optString("color").lowercase().removePrefix("#").takeLast(6)
+                        if (pal.isNotEmpty() && col.length == 6 && col !in pal && col !in setOf("ffffff", "000000", "111111")) { w.add("$id: text colour #$col is outside the style bible palette"); warnedStyle++ }
+                        val fnt = c.optString("font").lowercase()
+                        if (fonts.isNotEmpty() && fnt.isNotEmpty() && fnt !in fonts) { w.add("$id: font '${c.optString("font")}' is outside the style bible fonts"); warnedStyle++ }
+                    }
+                } }
+            val tf = File(base, "transcript.json")
+            if (tf.exists()) { val ja = JSONArray(tf.readText()); if (ja.length() > 0) { val last = ja.getJSONObject(ja.length() - 1); val end = last.optDouble("start") + last.optDouble("dur")
+                if (dur > 0 && Math.abs(dur - end) > 1.5) w.add("video is ${"%.1f".format(dur)}s but the transcript/voice ends at ${"%.1f".format(end)}s; the length should follow the voice") } }
+        } catch (_: Throwable) {}
         return w
     }
 }
