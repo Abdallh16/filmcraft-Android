@@ -29,6 +29,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
@@ -354,6 +355,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         m.menu.add(0, 5, 4, "Debug log")
         m.menu.add(0, 6, 1, "Skills")
         m.menu.add(0, 7, 5, "Layers")
+        m.menu.add(0, 9, 5, "Sources / المصادر")
         m.menu.add(0, 8, 6, "Copy timeline JSON (for bug reports)")
         m.setOnMenuItemClickListener {
             when (it.itemId) {
@@ -361,6 +363,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                 2 -> canvasDialog()
                 6 -> showSkills()
                 7 -> showLayers()
+                9 -> showSources()
                 8 -> { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("timeline", tl.root.toString(2))); Toast.makeText(this, "Timeline JSON copied", Toast.LENGTH_SHORT).show() }
                 3 -> { resetTurn(); agent.clear(); chatList.removeAllViews() }
                 5 -> showDebug()
@@ -1151,6 +1154,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             val r = (reply ?: "").trim()
             if (r.isNotEmpty()) addBubble("assistant", r) else addBubble("error", "The agent finished without any text. The timeline may have changed: check it. (see ⋯ > Debug log)")
             maybeScriptDialog()
+            maybeMediaDialog()
             return
         }
         if (e is Agent.CancelledException) return
@@ -1195,6 +1199,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             return result
         }
         if (name == "inspect_frames") return inspectFrames(args)
+        if (name == "review_video") return reviewVideo()
         Session.main.post {
             try {
                 stopPlayback()
@@ -1209,6 +1214,49 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         }
         latch.await(30, TimeUnit.SECONDS)
         return result
+    }
+
+    /** Whole-video review: code metrics + a vision pass over first/boundary/last frames + a storyboard for the controller model. */
+    private fun reviewVideo(): String {
+        val d = tl.duration(); if (d <= 0.2) return "error: the timeline is empty, nothing to review."
+        val code = try { tl.assemblyReport() } catch (e: Throwable) { "assembly metrics failed: ${e.message}\n" }
+        val ts = tl.reviewTimes()
+        val vis = StringBuilder()
+        if (!prefs.visionOn) vis.append("vision check is switched off in Settings, so judge the flow from the metrics and the storyboard only.\n")
+        else {
+            val batches = ts.chunked(4)
+            for ((bi, b) in batches.withIndex()) {
+                val prompt = "You are a senior film editor reviewing the ASSEMBLY of a ${"%.1f".format(java.util.Locale.US, d)}s video (canvas ${tl.width}x${tl.height}), not single scenes. These frames are in time order at " + b.joinToString(", ") { "%.1fs".format(java.util.Locale.US, it) } + " (part ${bi + 1} of ${batches.size}; frames close together are the two sides of a cut). Judge the whole:\n" +
+                    "1 CONTINUITY across a cut: same palette, brightness, fonts and title position, or a jarring jump?\n2 FLOW: does each frame lead to the next, is the cut or transition motivated, is there a visual rhyme?\n3 CONSISTENCY: one visual identity, one text style, one photo treatment (do some photos look colour graded differently?).\n4 REPETITION: same layout or image repeated.\n5 HOOK and ENDING: first frame grabs, last frame closes.\n6 PACING hints from how much changes between frames.\n" +
+                    "Answer max 140 words, one finding per line: 'W | time range | issue | exact fix (which clip property or which tool)'. If it all flows write 'OK: flows well'."
+                val r = visionAsk(prompt, b)
+                vis.append("VISION (part ${bi + 1}/${batches.size}, frames ${b.joinToString(",") { "%.1fs".format(java.util.Locale.US, it) }}): ").append(r).append("\n")
+            }
+        }
+        return code + "\nVISION FLOW REVIEW:\n" + vis + "\nNOW (you are the controller): (1) read the metrics, the storyboard and the vision findings together; (2) judge the story order, pacing, repetition, transitions and consistency yourself; (3) fix EVERY real issue with tool calls (update_clip trans/anim/dur/start/colour/font, delete or replace a repeated visual, add a closing scene, adjust audio volume or fades, add a hook); (4) call review_video once more; stop after at most 2 rounds; (5) in your final reply tell the user what the review found and what you changed, and what you left because it is a style choice."
+    }
+
+    /** One vision-model request over the given times. Returns the critique text or a readable error (never throws). */
+    private fun visionAsk(prompt: String, ts: List<Double>): String {
+        val base = if (prefs.visionBase.isNotEmpty()) prefs.visionBase else prefs.baseUrl
+        val key = if (prefs.visionKey.isNotEmpty()) prefs.visionKey else prefs.apiKey
+        val model = if (prefs.visionModel.isNotEmpty()) prefs.visionModel else "nvidia/nemotron-3.5-super-vl-120b-a12b"
+        if (key.isEmpty() || base.isEmpty()) return "error: no vision key configured (Settings > Vision)."
+        val d = tl.duration(); val content = JSONArray(); content.put(JSONObject().put("type", "text").put("text", prompt)); var got = 0
+        for (t in ts) {
+            val latch = CountDownLatch(1); var jpg: ByteArray? = null
+            Session.main.post { try { preview.capture(t.coerceIn(0.0, Math.max(0.0, d - 0.01)), 480) { bmp -> if (bmp != null) { val bo = java.io.ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.JPEG, 70, bo); jpg = bo.toByteArray(); bmp.recycle() }; latch.countDown() } } catch (_: Throwable) { latch.countDown() } }
+            latch.await(8, TimeUnit.SECONDS)
+            val b = jpg ?: continue; got++
+            content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64," + android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP))))
+        }
+        if (got == 0) return "error: could not render frames (preview not ready)."
+        val body = JSONObject().put("model", model).put("max_tokens", 450).put("temperature", 0.2).put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+        return try {
+            val (code, text) = Http.request("$base/chat/completions", key, body.toString(), 90000)
+            if (code !in 200..299) { DebugLog.log("vision HTTP $code ${text.take(200)}"); "error: vision model HTTP $code. Continue from the metrics." }
+            else JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim().take(1200)
+        } catch (e: Throwable) { "error: vision call failed (${e.javaClass.simpleName}: ${e.message}). Continue from the metrics." }
     }
 
     /** Vision sub-agent: render a few small frames from the GL compositor and ask a separate vision model for a short critique. Optional and never fatal. */
@@ -1291,6 +1339,49 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                 .setPositiveButton("OK", null)
                 .setNeutralButton("Share") { _, _ -> val i = Intent(Intent.ACTION_SEND); i.type = "text/plain"; i.putExtra(Intent.EXTRA_TEXT, "ReelCode self-test\n$report"); startActivity(Intent.createChooser(i, "Share report")) }.show()
         }
+    }
+
+    private fun maybeMediaDialog() {
+        if (!agent.mediaPending()) return
+        val items = agent.mediaItems(); if (items.length() == 0) return
+        val col = LinearLayout(this); col.orientation = LinearLayout.VERTICAL; col.setPadding(dp(12), dp(8), dp(12), dp(8))
+        val note = TextView(this); note.text = "اختر الصور المناسبة (شيل العلامة عن الغلط). الصور المرفوضة بتتمسح. / Untick wrong photos."; note.textSize = 13f; col.addView(note)
+        val boxes = ArrayList<Pair<String, android.widget.CheckBox>>()
+        for (i in 0 until items.length()) {
+            val it = items.getJSONObject(i); val path = it.optString("path")
+            val row = LinearLayout(this); row.orientation = LinearLayout.VERTICAL; row.setPadding(0, dp(8), 0, dp(4))
+            val iv = ImageView(this); iv.scaleType = ImageView.ScaleType.CENTER_CROP
+            try { val f = Session.project.resolve(path); if (f != null) { val op = android.graphics.BitmapFactory.Options(); op.inSampleSize = 4; val bm = android.graphics.BitmapFactory.decodeFile(f.absolutePath, op); if (bm != null) iv.setImageBitmap(bm) } } catch (_: Throwable) {}
+            row.addView(iv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(170)))
+            val cb = android.widget.CheckBox(this); cb.isChecked = true; cb.text = it.optString("title").take(70) + "\n" + it.optString("by").take(40) + " | " + it.optString("license").take(40); cb.textSize = 12f
+            row.addView(cb); col.addView(row); boxes.add(path to cb)
+        }
+        val sv = android.widget.ScrollView(this); sv.addView(col)
+        AlertDialog.Builder(this).setTitle("الصور / Photos (${items.length()})").setView(sv)
+            .setPositiveButton("تأكيد وابنِ الفيديو") { _, _ ->
+                val keep = boxes.filter { it.second.isChecked }.map { it.first }.toSet()
+                agent.finishMedia(keep)
+                input.setText("تمت الموافقة على ${keep.size} صورة" + (if (keep.size < boxes.size) " وتم حذف ${boxes.size - keep.size} صورة غير مناسبة" else "") + ". ابنِ الفيديو الآن من الصور المعتمدة فقط."); onSend(null)
+            }
+            .setNegativeButton("اطلب غيرها (اكتب ملاحظاتك)") { _, _ -> input.requestFocus() }
+            .setCancelable(false).show()
+    }
+
+    private fun showSources() {
+        val f = java.io.File(Session.project.dir, "assets/credits.txt")
+        val pf = java.io.File(Session.project.dir, "assets/paths.txt")
+        val pubs = HashMap<String, String>(); if (pf.exists()) pf.readLines().forEach { l -> val p = l.split(" | "); if (p.size >= 2) pubs[p[0].trim()] = p[1].trim() }
+        val lines = if (f.exists()) f.readLines().filter { it.isNotBlank() } else emptyList()
+        val sb = StringBuilder("\uD83D\uDCC1 مكان الملفات على الموبايل / Where the files are:\nمدير الملفات > التخزين الداخلي > Pictures / Movies / Music > ReelCode > Fetched\n(Internal storage > Pictures|Movies|Music > ReelCode > Fetched)\n\n")
+        for (l in lines) { val p = l.split(" | "); if (p.size >= 4) {
+            sb.append("\u2022 ").append(p[1]).append("\n   ").append(p[2]).append("  |  ").append(p[3]).append(if (p.size > 4) "\n   " + p[4] else "")
+            val pub = pubs[p[0].trim()]; if (pub != null) sb.append("\n   \uD83D\uDCC2 ").append(pub) else if (p[0].trim().startsWith("assets/")) sb.append("\n   (inside the app: ").append(p[0].trim()).append(")")
+            sb.append("\n\n") } }
+        val txt = if (lines.isEmpty()) "No fetched media or text yet. / لسه مفيش مصادر." else sb.toString()
+        val tv = TextView(this); tv.text = txt; tv.setPadding(dp(18), dp(10), dp(18), dp(6)); tv.textSize = 13f; tv.setTextIsSelectable(true)
+        val sv = android.widget.ScrollView(this); sv.addView(tv)
+        AlertDialog.Builder(this).setTitle("المصادر / Sources (${lines.size})").setView(sv).setPositiveButton("OK", null)
+            .setNeutralButton("Copy") { _, _ -> (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("sources", txt)); Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show() }.show()
     }
 
     private fun maybeScriptDialog() {
