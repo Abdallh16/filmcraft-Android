@@ -180,8 +180,81 @@ object MediaSearch {
         return out
     }
 
+    // ---- key-less public-domain / open archives
+    private fun archive(kind: String, q: String, n: Int): List<Item> {
+        val mt = when (kind) { "video" -> "movies"; "audio" -> "audio"; else -> "image" }
+        val qq = "($q) AND mediatype:($mt) AND licenseurl:*"
+        val o = JSONObject(get("https://archive.org/advancedsearch.php?q=${enc(qq)}&fl%5B%5D=identifier&fl%5B%5D=title&fl%5B%5D=creator&fl%5B%5D=licenseurl&rows=${n * 2}&page=1&output=json&sort%5B%5D=downloads+desc"))
+        val docs = o.optJSONObject("response")?.optJSONArray("docs") ?: return emptyList()
+        val out = ArrayList<Item>()
+        for (i in 0 until docs.length()) {
+            if (out.size >= n) break
+            val d = docs.getJSONObject(i); val id = d.optString("identifier"); if (id.isEmpty()) continue
+            val lu = d.optString("licenseurl")
+            val lic = when { lu.contains("publicdomain") -> "Public domain / CC0"; lu.contains("creativecommons.org/licenses/by-nc") -> ""; lu.contains("creativecommons.org") -> "CC " + lu.substringAfter("/licenses/").substringBefore("/").uppercase() + " (attribution required)"; else -> "" }
+            if (lic.isEmpty()) continue
+            val md = try { JSONObject(get("https://archive.org/metadata/$id")) } catch (_: Throwable) { continue }
+            val files = md.optJSONArray("files") ?: continue
+            var best: JSONObject? = null; var bestSize = 0L
+            for (k in 0 until files.length()) {
+                val f = files.getJSONObject(k); val nm = f.optString("name").lowercase(); val sz = f.optString("size").toLongOrNull() ?: 0L
+                val ok = when (kind) { "video" -> nm.endsWith(".mp4") && sz in 200_000..60_000_000; "audio" -> nm.endsWith(".mp3") && sz in 20_000..30_000_000; else -> (nm.endsWith(".jpg") || nm.endsWith(".jpeg") || nm.endsWith(".png")) && sz in 30_000..12_000_000 && !nm.contains("thumb") && !nm.startsWith("__ia") }
+                if (ok && sz > bestSize && (kind != "video" || sz <= 40_000_000 || best == null)) { best = f; bestSize = sz }
+            }
+            val b = best ?: continue
+            val ext = b.optString("name").substringAfterLast('.', "bin").lowercase().let { if (it == "jpeg") "jpg" else it }
+            out.add(Item(d.optString("title").take(80).ifEmpty { id }, listOf("https://archive.org/download/$id/" + enc(b.optString("name")).replace("+", "%20")), d.optString("creator").take(60).ifEmpty { "unknown" }, lic, "https://archive.org/details/$id", ext))
+        }
+        return out
+    }
+    private fun nasa(q: String, n: Int): List<Item> {
+        val o = JSONObject(get("https://images-api.nasa.gov/search?q=${enc(q)}&media_type=image&page_size=${n * 2}"))
+        val items = o.optJSONObject("collection")?.optJSONArray("items") ?: return emptyList()
+        val out = ArrayList<Item>()
+        for (i in 0 until items.length()) {
+            if (out.size >= n) break
+            val it0 = items.getJSONObject(i); val d = it0.optJSONArray("data")?.optJSONObject(0) ?: continue
+            val href = it0.optJSONArray("links")?.optJSONObject(0)?.optString("href") ?: continue
+            val big = href.replace("~thumb.", "~medium.")
+            out.add(Item(d.optString("title").take(80), listOf(big, href), d.optString("photographer").ifEmpty { d.optString("center").ifEmpty { "NASA" } }.take(60), "NASA media (public domain, credit NASA)", "https://images.nasa.gov/details/" + enc(d.optString("nasa_id")), "jpg"))
+        }
+        return out
+    }
+    private fun loc(q: String, n: Int): List<Item> {
+        val o = JSONObject(get("https://www.loc.gov/photos/?q=${enc(q)}&fo=json&c=${n * 2}&fa=online-format:image"))
+        val res = o.optJSONArray("results") ?: return emptyList()
+        val out = ArrayList<Item>()
+        for (i in 0 until res.length()) {
+            if (out.size >= n) break
+            val r = res.getJSONObject(i); val imgs = r.optJSONArray("image_url") ?: continue
+            if (imgs.length() == 0) continue
+            val urls = ArrayList<String>(); for (k in imgs.length() - 1 downTo 0) { val u = imgs.optString(k); if (u.startsWith("http") || u.startsWith("//")) urls.add(if (u.startsWith("//")) "https:$u" else u) }
+            if (urls.isEmpty()) continue
+            out.add(Item(r.optString("title").take(80), urls.take(3), "Library of Congress", "Library of Congress (no known restrictions in most items; see page for rights)", r.optString("url").ifEmpty { r.optString("id") }, extOf(urls[0], "jpg")))
+        }
+        return out
+    }
+
+    /** Shrinks a big saved photo (max side px) so the weak phone keeps memory and preview speed. Returns true when rewritten. */
+    fun shrink(f: File, maxSide: Int = 1600): Boolean {
+        try {
+            val op = android.graphics.BitmapFactory.Options(); op.inJustDecodeBounds = true; android.graphics.BitmapFactory.decodeFile(f.absolutePath, op)
+            val big = Math.max(op.outWidth, op.outHeight); if (big <= maxSide || op.outWidth <= 0) return false
+            val o2 = android.graphics.BitmapFactory.Options(); o2.inSampleSize = Math.max(1, big / (maxSide * 2))
+            val bm = android.graphics.BitmapFactory.decodeFile(f.absolutePath, o2) ?: return false
+            val sc = maxSide.toDouble() / Math.max(bm.width, bm.height)
+            val out = if (sc < 1.0) android.graphics.Bitmap.createScaledBitmap(bm, Math.max(1, (bm.width * sc).toInt()), Math.max(1, (bm.height * sc).toInt()), true) else bm
+            val png = f.name.lowercase().endsWith(".png")
+            val tmp = File(f.parentFile, f.name + ".tmp")
+            tmp.outputStream().use { out.compress(if (png) android.graphics.Bitmap.CompressFormat.PNG else android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+            if (out !== bm) bm.recycle(); out.recycle()
+            if (tmp.length() > 0) { f.delete(); tmp.renameTo(f); return true }
+        } catch (_: Throwable) {}
+        return false
+    }
+
     // ------------------------------------------------------------ entry point
-    /** type: image|video|audio|icon|vector. source: auto or one of pexels, pixabay, unsplash, openverse, wikimedia, freesound, iconify. */
+    /** type: image|video|audio|icon|vector. source: auto or one of pexels, pixabay, unsplash, openverse, wikimedia, archive, nasa, loc, freesound, iconify. */
     fun run(project: Project, prefs: Prefs, type: String, query: String, source: String, countIn: Int, downloadIn: Int, orient: String, color: String): String {
         val q = query.trim()
         if (q.isEmpty()) return "error: query is empty"
@@ -190,9 +263,9 @@ object MediaSearch {
         val t = type.lowercase()
         val pex = prefs.keyOf("pexels"); val pix = prefs.keyOf("pixabay"); val uns = prefs.keyOf("unsplash"); val fre = prefs.keyOf("freesound"); val gip = prefs.keyOf("giphy")
         val order: List<String> = when (t) {
-            "image", "photo" -> if (source != "auto") listOf(source) else listOfNotNull(if (pex.isNotEmpty()) "pexels" else null, if (uns.isNotEmpty()) "unsplash" else null, if (pix.isNotEmpty()) "pixabay" else null, "openverse", "wikimedia")
-            "video" -> if (source != "auto") listOf(source) else listOfNotNull(if (pex.isNotEmpty()) "pexels" else null, if (pix.isNotEmpty()) "pixabay" else null, "wikimedia", if (gip.isNotEmpty()) "giphy" else null)
-            "audio", "music", "sfx", "sound" -> if (source != "auto") listOf(source) else listOfNotNull(if (fre.isNotEmpty()) "freesound" else null, "openverse", "wikimedia")
+            "image", "photo" -> if (source != "auto") listOf(source) else listOfNotNull(if (pex.isNotEmpty()) "pexels" else null, if (uns.isNotEmpty()) "unsplash" else null, if (pix.isNotEmpty()) "pixabay" else null, "openverse", "wikimedia", "archive", "loc", "nasa")
+            "video" -> if (source != "auto") listOf(source) else listOfNotNull(if (pex.isNotEmpty()) "pexels" else null, if (pix.isNotEmpty()) "pixabay" else null, "wikimedia", "archive", if (gip.isNotEmpty()) "giphy" else null)
+            "audio", "music", "sfx", "sound" -> if (source != "auto") listOf(source) else listOfNotNull(if (fre.isNotEmpty()) "freesound" else null, "openverse", "wikimedia", "archive")
             "icon" -> listOf("iconify")
             "vector", "svg", "illustration" -> listOf("wikimedia")
             "sticker", "gif" -> listOf("giphy")
@@ -210,6 +283,9 @@ object MediaSearch {
                     "giphy" -> { if (gip.isEmpty()) { notes.add("giphy needs its API key (Settings)"); continue }; if (kind == "video") giphy(gip, q, count, false) else if (kind == "sticker") giphy(gip, q, count, true) else { notes.add("giphy gives video/sticker clips only"); continue } }
                     "openverse" -> if (kind == "image") openverse("images", q, count) else if (kind == "audio") openverse("audio", q, count) else { notes.add("openverse has no $kind"); continue }
                     "wikimedia" -> wikimedia(when (kind) { "image" -> "bitmap"; "video" -> "video"; "audio" -> "audio"; else -> "drawing" }, q, count)
+                    "archive" -> if (kind == "image" || kind == "video" || kind == "audio") archive(kind, q, count) else { notes.add("archive has no $kind"); continue }
+                    "nasa" -> if (kind == "image") nasa(q, count) else { notes.add("nasa has only images"); continue }
+                    "loc" -> if (kind == "image") loc(q, count) else { notes.add("loc has only images"); continue }
                     "iconify" -> iconify(q, count, color)
                     else -> { notes.add("unknown source $src"); continue }
                 }
@@ -243,12 +319,15 @@ object MediaSearch {
                     try {
                         val f = project.resolve(okPath)!!
                         if (kind == "image" || kind == "video" || kind == "audio" || kind == "sticker") {
+                            if (kind == "image") shrink(f)
                             val mi = Media.info(f)
                             if (mi.optString("kind") == "unknown") { f.delete(); sb.append("$line  -> download was not a usable file, skipped\n"); saved--; continue }
                             extra = " (" + (if (mi.optInt("width") > 0) "${mi.optInt("width")}x${mi.optInt("height")} " else "") + (if (mi.optDouble("duration", 0.0) > 0) "${"%.1f".format(mi.optDouble("duration"))}s " else "") + (if (mi.optBoolean("hasAudio", false) && kind == "video") "has sound" else "") + ")"
                         }
                         credits.parentFile?.mkdirs()
                         credits.appendText("$okPath | ${it.title} | ${it.creator} | ${it.license} | ${it.page}\n")
+                        val pub = PublicCopy.copy(f, kind)
+                        if (pub != null) { File(project.dir, "assets/paths.txt").appendText("$okPath | $pub\n"); extra += "\n    PUBLIC COPY (user can open it in his Files or Gallery app): $pub" }
                     } catch (_: Throwable) {}
                     if (it.after.isNotEmpty()) try { /* Unsplash asks apps to ping download_location */ val k = ""; get(it.after, mapOf("Authorization" to "Client-ID " + (Session.prefs.keyOf("unsplash")))) } catch (_: Throwable) {}
                     sb.append("$line\n    SAVED as $okPath$extra  page: ${it.page}\n")
@@ -262,5 +341,37 @@ object MediaSearch {
             else -> "Use add_svg(src:<saved path>, name, w, x, y, start, dur) to place it; icons are monochrome unless the set is multi-colour."
         })
         return sb.toString()
+    }
+}
+
+/** Copies fetched media into a folder the user can open in the phone's file manager / gallery: Pictures|Movies|Music/ReelCode/Fetched. */
+object PublicCopy {
+    fun folderFor(kind: String): Pair<String, String> = when (kind) {
+        "video", "sticker" -> android.os.Environment.DIRECTORY_MOVIES to "Movies/ReelCode/Fetched"
+        "audio" -> android.os.Environment.DIRECTORY_MUSIC to "Music/ReelCode/Fetched"
+        else -> android.os.Environment.DIRECTORY_PICTURES to "Pictures/ReelCode/Fetched"
+    }
+    fun remove(pub: String) { try { if (pub.startsWith("Pictures/") || pub.startsWith("Movies/") || pub.startsWith("Music/")) File(android.os.Environment.getExternalStorageDirectory(), pub).delete() } catch (_: Throwable) {} }
+    /** Returns the human path (e.g. "Pictures/ReelCode/Fetched/photo.jpg") or null when the copy failed. */
+    fun copy(src: File, kind: String): String? {
+        val ctx = Session.app
+        val (dirName, rel) = folderFor(kind)
+        try {
+            val dir = File(android.os.Environment.getExternalStoragePublicDirectory(dirName), "ReelCode/Fetched")
+            val ok = android.os.Build.VERSION.SDK_INT < 23 || ctx.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED || android.os.Build.VERSION.SDK_INT >= 29
+            if (ok && (dir.exists() || dir.mkdirs())) {
+                val dst = File(dir, src.name); src.copyTo(dst, true)
+                try { android.media.MediaScannerConnection.scanFile(ctx, arrayOf(dst.absolutePath), null, null) } catch (_: Throwable) {}
+                return "$rel/${src.name}"
+            }
+        } catch (_: Throwable) {}
+        if (android.os.Build.VERSION.SDK_INT >= 29) try {
+            val col = when (kind) { "video", "sticker" -> android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI; "audio" -> android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI; else -> android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI }
+            val cv = android.content.ContentValues(); cv.put("_display_name", src.name); cv.put("relative_path", rel)
+            val uri = ctx.contentResolver.insert(col, cv)
+            if (uri != null) { ctx.contentResolver.openOutputStream(uri)?.use { o -> src.inputStream().use { it.copyTo(o) } }; return "$rel/${src.name}" }
+        } catch (_: Throwable) {}
+        try { val d = File(ctx.getExternalFilesDir(null), "Fetched").apply { mkdirs() }; src.copyTo(File(d, src.name), true); return "Android/data/${ctx.packageName}/files/Fetched/${src.name}" } catch (_: Throwable) {}
+        return null
     }
 }
