@@ -199,7 +199,7 @@ object Registry {
     } catch (_: Throwable) { null }
 
     // ---------------------------------------------------------------- creative library (bundled data, written once per version)
-    private const val CREATIVE_VERSION = 3
+    private const val CREATIVE_VERSION = 4
     private var seeded = false
     private fun seedCreative() {
         if (seeded) return
