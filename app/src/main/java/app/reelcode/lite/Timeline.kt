@@ -297,6 +297,70 @@ class Timeline(val project: Project) {
     }
 
     /** Design checks the agent can act on: size, overlap, coverage, pacing, sound. */
+    /** Programmatic text contrast: composites the image clips behind each text clip into a tiny bitmap and compares the WCAG ratio with the text colour. Video clips are not sampled. */
+    private fun contrastLint(w: MutableList<String>) {
+        val cw = 96; val chh = Math.max(16, (96.0 * height / width).toInt())
+        val cache = HashMap<String, android.graphics.Bitmap?>()
+        fun load(src: String): android.graphics.Bitmap? = cache.getOrPut(src) {
+            val f = project.resolve(src); if (f == null || !f.exists()) return@getOrPut null
+            val op = BitmapFactory.Options(); op.inJustDecodeBounds = true; BitmapFactory.decodeFile(f.absolutePath, op)
+            if (op.outWidth <= 0) return@getOrPut null
+            val o2 = BitmapFactory.Options(); o2.inSampleSize = Math.max(1, Math.max(op.outWidth, op.outHeight) / 128); BitmapFactory.decodeFile(f.absolutePath, o2)
+        }
+        class C(val c: JSONObject, val kind: String, val layer: Double, val order: Int)
+        val all = ArrayList<C>(); var ord = 0
+        val a = tracks()
+        for (i in 0 until a.length()) { val tr = a.getJSONObject(i); val cs = tr.getJSONArray("clips"); for (j in 0 until cs.length()) { val c = cs.getJSONObject(j); all.add(C(c, clipKind(tr, c), c.optDouble("layer", 0.0), ord++)) } }
+        var checked = 0; var flagged = 0
+        for (t in all) {
+            if (t.kind != "text" || checked >= 40 || flagged >= 6) continue
+            val c = t.c; if (c.optBoolean("hidden", false)) continue
+            if (c.optString("bg").isNotEmpty() && c.optString("bg") != "none") continue
+            if (c.optDouble("opacity", 1.0) < 0.3) continue
+            val s0 = c.optDouble("start", 0.0); val mid = s0 + c.optDouble("dur", 1.0) / 2
+            val tcol = Wiki.parse(c.optString("color").ifEmpty { "#FFFFFF" }) ?: continue
+            val x = c.optDouble("x", 0.5); val y = c.optDouble("y", 0.5)
+            val size = c.optDouble("size", 64.0)
+            val txt = c.optString("text"); val lines = txt.split("\n"); val longest = lines.maxOf { it.length }
+            val tw = Math.min(0.94, if (c.has("w")) c.optDouble("w") else longest * size * 0.55 / width)
+            val th = Math.min(0.9, lines.size * size * 1.25 / height)
+            val bmp = android.graphics.Bitmap.createBitmap(cw, chh, android.graphics.Bitmap.Config.ARGB_8888)
+            val cv = android.graphics.Canvas(bmp); cv.drawColor(android.graphics.Color.BLACK)
+            var covered = false; var videoBehind = false
+            val under = all.filter { it.kind == "image" || it.kind == "video" }.filter { u -> val us = u.c.optDouble("start", 0.0); mid >= us && mid <= us + u.c.optDouble("dur", 0.0) && u.layer <= t.layer && !u.c.optBoolean("hidden", false) }.sortedWith(compareBy({ it.layer }, { it.order }))
+            val p = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+            for (u in under) {
+                val uc = u.c; val ux = uc.optDouble("x", 0.5); val uy = uc.optDouble("y", 0.5); val uw = uc.optDouble("w", 1.0); val uh = uc.optDouble("h", 1.0)
+                if (u.kind == "video") { if (uw >= 0.8 && uh >= 0.8) videoBehind = true; continue }
+                val b = load(uc.optString("src")) ?: continue
+                p.alpha = (255 * uc.optDouble("opacity", 1.0).coerceIn(0.0, 1.0)).toInt()
+                val r = android.graphics.RectF(((ux - uw / 2) * cw).toFloat(), ((uy - uh / 2) * chh).toFloat(), ((ux + uw / 2) * cw).toFloat(), ((uy + uh / 2) * chh).toFloat())
+                cv.drawBitmap(b, null, r, p)
+                if (uw >= 0.8 && uh >= 0.8) covered = true
+            }
+            if (videoBehind || !covered) { bmp.recycle(); continue }
+            val x0 = ((x - tw / 2) * cw).toInt().coerceIn(0, cw - 1); val x1 = ((x + tw / 2) * cw).toInt().coerceIn(x0 + 1, cw)
+            val y0 = ((y - th / 2) * chh).toInt().coerceIn(0, chh - 1); val y1 = ((y + th / 2) * chh).toInt().coerceIn(y0 + 1, chh)
+            var rs = 0.0; var gs = 0.0; var bs = 0.0; var n = 0
+            val lums = ArrayList<Double>()
+            for (yy in y0 until y1) for (xx in x0 until x1) { val px = bmp.getPixel(xx, yy); rs += (px shr 16) and 255; gs += (px shr 8) and 255; bs += px and 255; n++; lums.add(Wiki.lum(px and 0xFFFFFF)) }
+            bmp.recycle(); if (n == 0) continue
+            checked++
+            val avg = ((rs / n).toInt() shl 16) or ((gs / n).toInt() shl 8) or (bs / n).toInt()
+            val tl = Wiki.lum(tcol)
+            val ratioMean = Wiki.ratio(tl, Wiki.lum(avg))
+            lums.sort(); val worst = Wiki.ratio(tl, lums[(lums.size * if (tl > 0.4) 0.9 else 0.1).toInt().coerceIn(0, lums.size - 1)])
+            val ratio = Math.min(ratioMean, worst + 0.5)
+            val shadowed = c.optDouble("stroke", 0.0) > 0 || c.optString("bg").isNotEmpty()
+            val id = c.optString("id")
+            val bgHex = "#%06X".format(avg and 0xFFFFFF)
+            val sug = if (Wiki.ratio(Wiki.lum(0xF8FAFC), Wiki.lum(avg)) >= Wiki.ratio(Wiki.lum(0x0F172A), Wiki.lum(avg))) "#F8FAFC" else "#0F172A"
+            if (ratio < 2.0 && !shadowed) { w.add("BLOCKING $id: text colour ${c.optString("color").ifEmpty { "#FFFFFF" }} on the background behind it (about $bgHex) has contrast ${"%.1f".format(ratio)}:1, the text is practically invisible at ${"%.1f".format(mid)}s. Fix: update_clip color to $sug, or put a dark overlay shape (opacity 0.45) / a text box (bg) behind it."); flagged++ }
+            else if (ratio < 3.0 && !shadowed) { w.add("$id: low contrast ${"%.1f".format(ratio)}:1 against the background (about $bgHex) at ${"%.1f".format(mid)}s; use colour $sug or add an overlay shape behind the text"); flagged++ }
+            else if (ratio < 4.5 && size < Math.min(width, height) * 0.07 && !shadowed) { w.add("$id: contrast ${"%.1f".format(ratio)}:1 is under 4.5 for normal-size text; prefer $sug"); flagged++ }
+        }
+    }
+
     fun lint(): List<String> {
         val w = ArrayList<String>()
         val short = Math.min(width, height).toDouble()
@@ -359,7 +423,7 @@ class Timeline(val project: Project) {
         // ---- sacred text lock, style bible, voice length
         try {
             val base = project.dir.parentFile
-            val ut = File(base, "usertext.txt"); val userRaw = if (ut.exists()) ut.readText() else ""
+            val ut = File(base, "usertext.txt"); val vt = File(base, "verified.txt"); val userRaw = (if (ut.exists()) ut.readText() else "") + "\n" + (if (vt.exists()) vt.readText() else "")
             fun norm(t: String) = t.replace("\u0640", "").replace(Regex("[\\u200B-\\u200F\\u202A-\\u202E]"), "").replace(Regex("\\s+"), " ").trim()
             fun nodia(t: String) = t.replace(Regex("[\\u064B-\\u065F\\u0670\\u06D6-\\u06ED]"), "")
             val userN = norm(userRaw); val userND = nodia(userN)
@@ -385,6 +449,16 @@ class Timeline(val project: Project) {
                         if (fonts.isNotEmpty() && fnt.isNotEmpty() && fnt !in fonts) { w.add("$id: font '${c.optString("font")}' is outside the style bible fonts"); warnedStyle++ }
                     }
                 } }
+            // real-media requirement
+            if (File(base, "needsreal.txt").exists() && dur > 8) {
+                val cf = File(project.dir, "assets/credits.txt"); val credited = HashSet<String>()
+                if (cf.exists()) cf.readLines().forEach { l -> credited.add(l.substringBefore(" | ").trim()) }
+                var real = 0
+                for (i in 0 until a2.length()) { val tr = a2.getJSONObject(i); val cs = tr.getJSONArray("clips"); for (j in 0 until cs.length()) { val c = cs.getJSONObject(j); if (clipKind(tr, c) in setOf("image", "video") && c.optString("src") in credited) real++ } }
+                if (real == 0) w.add("BLOCKING real media: the user asked for real photos/footage but no fetched real media is used in the timeline. Call use_skill documentary, then wiki_search, wiki_images and search_media (source wikimedia), and use the saved files. If nothing can be found, tell the user and ask before continuing; never substitute drawn images.")
+                else if (dur > 30 && real < dur / 12) w.add("only $real real photo/video clips in ${"%.0f".format(dur)}s; the user asked for real media, add more with wiki_images / search_media")
+            }
+            try { contrastLint(w) } catch (_: Throwable) {}
             val tf = File(base, "transcript.json")
             if (tf.exists()) { val ja = JSONArray(tf.readText()); if (ja.length() > 0) { val last = ja.getJSONObject(ja.length() - 1); val end = last.optDouble("start") + last.optDouble("dur")
                 if (dur > 0 && Math.abs(dur - end) > 1.5) w.add("video is ${"%.1f".format(dur)}s but the transcript/voice ends at ${"%.1f".format(end)}s; the length should follow the voice") } }
