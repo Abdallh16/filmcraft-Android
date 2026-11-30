@@ -60,6 +60,8 @@ class Timeline(val project: Project) {
     fun load() {
         root = try { if (file.exists()) JSONObject(file.readText()) else fresh() } catch (_: Throwable) { fresh() }
         if (!root.has("tracks")) root = fresh()
+        try { val tr = root.getJSONArray("tracks"); for (i in 0 until tr.length()) { val cs = tr.getJSONObject(i).getJSONArray("clips"); for (j in 0 until cs.length()) { val c = cs.getJSONObject(j)
+            for (k in listOf("text", "name")) if (c.has(k) && c.optString(k).indexOf('\\') >= 0) c.put(k, TextFix.fix(c.optString(k))) } } } catch (_: Throwable) {}
     }
 
     fun fresh(): JSONObject {
@@ -283,6 +285,7 @@ class Timeline(val project: Project) {
                     val f = project.resolve(src)
                     if (src.isEmpty() || f == null || !f.exists()) problems.add("$id: file missing ($src)")
                 } else if (c.optString("text").isEmpty()) problems.add("$id: empty text")
+                else if (TextFix.hasArtifact(c.optString("text"))) problems.add("$id: text shows a literal backslash escape (\\n or similar): \"${c.optString("text").take(40).replace("\n", " ")}\". Rewrite it with real line breaks")
                 if (c.optDouble("dur", 0.0) < 0.1) problems.add("$id: duration too short")
                 if (c.optDouble("start", 0.0) < 0.0) problems.add("$id: negative start")
             }
@@ -631,7 +634,7 @@ fun sameClip(o: JSONObject, f: JSONObject): Boolean {
     return true
 }
 
-private val MUTATING = listOf("delete_by_cap", "copy_keyframes", "freeze_frame", "plan_scenes", "set_scene", "merge_scenes", "ripple_delete", "set_font", "add_track", "set_canvas", "add_clip", "update_clip", "delete_clip", "set_keyframes", "split_clip", "duplicate_clip")
+private val MUTATING = listOf("replace_clip", "delete_by_cap", "copy_keyframes", "freeze_frame", "plan_scenes", "set_scene", "merge_scenes", "ripple_delete", "set_font", "add_track", "set_canvas", "add_clip", "update_clip", "delete_clip", "set_keyframes", "split_clip", "duplicate_clip")
 
 fun Timeline.tool(name: String, a: JSONObject): String {
     if (name in MUTATING) snapshot()
@@ -774,6 +777,20 @@ fun Timeline.tool(name: String, a: JSONObject): String {
         "split_clip" -> {
             val id = split(a.optString("id"), a.optDouble("at", -1.0)) ?: return "error: cannot split there (at must be inside the clip, absolute timeline seconds)"
             "ok: new clip $id"
+        }
+        "replace_clip" -> {
+            val p = findClip(a.optString("id")) ?: return "error: clip not found"
+            val c = p.second
+            if (c.optBoolean("locked", false) || p.first.optBoolean("locked", false)) return "error: clip is locked by the user"
+            val src = a.optString("src"); val f = project.resolve(src)
+            if (src.isEmpty() || f == null || !f.exists()) return "error: src must be an existing project file (assets/...)"
+            val old = clipKind(p.first, c); val nk = sniffKind(f, src)
+            if (old == "text" || old == "shape") return "error: text and shape clips have no media to replace"
+            if (nk != old && !(old == "image" && nk == "seq")) return "error: type mismatch: the clip is $old but the new file is $nk. Replace only with the same type."
+            c.put("src", src)
+            if (nk == "video" || nk == "audio") { val mi = Media.info(f); val d = mi.optDouble("duration", 0.0); if (d > 0) { c.put("srcDur", d); if (c.optDouble("dur", 0.0) > d / Math.max(0.25, c.optDouble("speed", 1.0)) + 0.01 && !c.optBoolean("loop", false)) c.put("dur", d / Math.max(0.25, c.optDouble("speed", 1.0))) }; if (mi.optBoolean("hasAudio", false)) c.put("hasAudio", true) }
+            c.remove("srcIn"); save()
+            "ok: clip ${c.optString("id")} now uses $src (position, size, timing and effects kept)"
         }
         "duplicate_clip" -> {
             val p = findClip(a.optString("id")) ?: return "error: clip not found"
