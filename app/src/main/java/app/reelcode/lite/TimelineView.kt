@@ -93,6 +93,36 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
     private val rulerH = 28 * d
     private val rowH = 78 * d
     private val handleW = 24 * d
+    // lanes: clips of one track that overlap in time get their own lane so nothing is drawn on top of anything else
+    private var rowTop = FloatArray(0); private var rowHt = FloatArray(0); private var laneCnt = IntArray(0)
+    private val laneOf = HashMap<String, Int>()
+    private var totalH = 0f
+    private fun laneH(i: Int) = if (laneCnt[i] > 1) 54 * d else rowH
+    private fun layout() {
+        val tr = tl.tracks(); val n = tr.length()
+        rowTop = FloatArray(n); rowHt = FloatArray(n); laneCnt = IntArray(n); laneOf.clear()
+        var y = rulerH
+        for (i in 0 until n) {
+            val t = tr.getJSONObject(i); val cs = t.getJSONArray("clips")
+            val list = ArrayList<JSONObject>(); for (j in 0 until cs.length()) list.add(cs.getJSONObject(j))
+            list.sortBy { it.optDouble("start", 0.0) }
+            val tol = if (t.optString("type") == "video") 0.35 else 0.03
+            val ends = ArrayList<Double>()
+            for (c in list) {
+                val st = c.optDouble("start", 0.0); var ln = -1
+                for (k in ends.indices) if (ends[k] <= st + tol) { ln = k; break }
+                if (ln < 0) { if (ends.size < 6) { ends.add(0.0); ln = ends.size - 1 } else ln = 5 }
+                ends[ln] = st + c.optDouble("dur", 0.0)
+                laneOf[c.optString("id")] = ln
+            }
+            laneCnt[i] = Math.max(1, ends.size)
+            rowTop[i] = y
+            rowHt[i] = if (laneCnt[i] > 1) laneCnt[i] * 54 * d + 4 * d else rowH
+            y += rowHt[i]
+        }
+        totalH = y
+    }
+    private var lastTotal = -1f
     var pps = 90f            // pixels per second
     var scrollSec = 0.0
     var playhead = 0.0
@@ -136,6 +166,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
 
     /** Junction "+" markers: between touching clips (transition) and after the last clip of a track (add more). */
     private inline fun forJunctions(block: (x: Float, cy: Float, clip: JSONObject?, type: String, row: Int) -> Unit) {
+        layout()
         val tracks = tl.tracks()
         for (i in 0 until tracks.length()) {
             val tr = tracks.getJSONObject(i); val type = tr.optString("type"); if (type == "audio" || type == "text") continue
@@ -143,7 +174,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
             for (j in 0 until cs.length()) list.add(cs.getJSONObject(j))
             if (list.isEmpty()) continue
             list.sortBy { it.optDouble("start", 0.0) }
-            val cy = rulerH + i * rowH + rowH / 2
+            val cy = rowTop[i] + rowH / 2
             for (k in 1 until list.size) {
                 val a = list[k - 1]; val b = list[k]
                 if (Math.abs(a.optDouble("start", 0.0) + a.optDouble("dur", 0.0) - b.optDouble("start", 0.0)) < 0.08) block(xOf(b.optDouble("start", 0.0)), cy, b, type, i)
@@ -153,8 +184,8 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
     }
 
     override fun onMeasure(w: Int, h: Int) {
-        val rows = Math.max(1, tl.tracks().length())
-        setMeasuredDimension(MeasureSpec.getSize(w), (rulerH + rows * rowH + 8 * d).toInt())
+        layout()
+        setMeasuredDimension(MeasureSpec.getSize(w), (Math.max(totalH, rulerH + rowH) + 8 * d).toInt())
     }
 
     fun followPlayhead() {
@@ -163,12 +194,15 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
 
     override fun onDraw(c: Canvas) {
         c.drawColor(0xFF1B1D24.toInt())
+        layout()
+        if (totalH != lastTotal) { lastTotal = totalH; post { requestLayout() } }
         val tracks = tl.tracks()
         // rows
         for (i in 0 until tracks.length()) {
-            val top = rulerH + i * rowH
+            val top = rowTop[i]
             paint.color = if (i % 2 == 0) 0xFF23262F.toInt() else 0xFF1F222A.toInt()
-            c.drawRect(0f, top, width.toFloat(), top + rowH, paint)
+            c.drawRect(0f, top, width.toFloat(), top + rowHt[i], paint)
+            if (laneCnt[i] > 1) { paint.color = 0xFF2E3340.toInt(); for (q in 1 until laneCnt[i]) c.drawRect(labelW, top + q * laneH(i), width.toFloat(), top + q * laneH(i) + 1.5f * d, paint) }
             val tr = tracks.getJSONObject(i)
             val type = tr.optString("type")
             val cs = tr.getJSONArray("clips")
@@ -183,7 +217,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                 val x0 = xOf(cl.optDouble("start", 0.0))
                 val x1 = xOf(cl.optDouble("start", 0.0) + cl.optDouble("dur", 0.0))
                 if (x1 < labelW || x0 > width) continue
-                rect.set(Math.max(x0, labelW), top + 4 * d, x1, top + rowH - 4 * d)
+                val lt = top + (laneOf[cl.optString("id")] ?: 0) * laneH(i); rect.set(Math.max(x0, labelW), lt + 4 * d, x1, lt + laneH(i) - 4 * d)
                 val kind = clipKind(tr, cl)
                 paint.color = colorFor(kind)
                 paint.alpha = if (tr.optBoolean("muted", false) || tr.optBoolean("hidden", false) || cl.optBoolean("hidden", false)) 90 else 255
@@ -278,7 +312,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
         }
         // labels
         for (i in 0 until tracks.length()) {
-            val top = rulerH + i * rowH
+            val top = rowTop[i]; val rowH = rowHt[i]
             val tr = tracks.getJSONObject(i)
             paint.color = if (tr.optString("id") == selTrack) 0xFF38405A.toInt() else 0xFF2B2E38.toInt()
             c.drawRect(0f, top, labelW, top + rowH, paint)
@@ -335,17 +369,21 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
 
     private fun rowAt(y: Float): Int {
         if (y < rulerH) return -1
-        val r = ((y - rulerH) / rowH).toInt()
-        return if (r < tl.tracks().length()) r else -1
+        layout()
+        for (i in rowTop.indices) if (y >= rowTop[i] && y < rowTop[i] + rowHt[i]) return i
+        return -1
     }
 
-    private fun clipAt(row: Int, x: Float): JSONObject? {
+    private fun clipAt(row: Int, x: Float, y: Float = -1f): JSONObject? {
         if (row < 0) return null
+        layout()
+        val wantLane = if (y >= 0 && laneCnt[row] > 1) Math.min(laneCnt[row] - 1, ((y - rowTop[row]) / laneH(row)).toInt()) else -1
         val cs = tl.tracks().getJSONObject(row).getJSONArray("clips")
         // prefer the selected clip when edges overlap
         var best: JSONObject? = null
         for (j in 0 until cs.length()) {
             val cl = cs.getJSONObject(j)
+            if (wantLane >= 0 && (laneOf[cl.optString("id")] ?: 0) != wantLane) continue
             val x0 = xOf(cl.optDouble("start", 0.0)) - if (cl.optString("id") == selClip) handleW else 0f
             val x1 = xOf(cl.optDouble("start", 0.0) + cl.optDouble("dur", 0.0)) + if (cl.optString("id") == selClip) handleW else 0f
             if (x >= x0 && x <= x1) { best = cl; if (cl.optString("id") == selClip) return cl }
@@ -379,7 +417,7 @@ class TimelineView(ctx: Context, private val tl: Timeline, private val cb: Callb
                     if (trk.optString("type") == "video" && e.x > 50 * d) cb.onCover() else cb.onAddLane(trk.optString("type"))
                     cb.onSelect(); invalidate()
                 } else {
-                    val cl = clipAt(row, e.x)
+                    val cl = clipAt(row, e.x, e.y)
                     pendingSel = null
                     if (cl != null && e.x > labelW && cl.optString("id") != selClip) {
                         // an unselected clip: dragging scrolls the timeline, a tap selects it (VN behaviour)
