@@ -12,7 +12,7 @@ object MediaSearch {
     class Item(val title: String, val urls: List<String>, val creator: String, val license: String, val page: String, val ext: String,
                val w: Int = 0, val h: Int = 0, val dur: Double = 0.0, val after: String = "")
 
-    private const val UA = "ReelCode/0.5 (Android video editor; free-media search)"
+    private const val UA = "ReelCode/0.12 (https://github.com/Abdallh16/filmcraft-Android; Android video editor)"
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 
     fun get(url: String, headers: Map<String, String> = emptyMap()): String {
@@ -220,7 +220,7 @@ object MediaSearch {
         return "error: nothing found for '$q' ($kind). " + notes.joinToString("; ") + ". Try other words (English works best) or another source."
     }
 
-    private fun report(project: Project, kind: String, src: String, items: List<Item>, dl: Int, notes: List<String>): String {
+    fun report(project: Project, kind: String, src: String, items: List<Item>, dl: Int, notes: List<String>): String {
         val sb = StringBuilder("source $src, ${items.size} results" + (if (notes.isNotEmpty()) " (" + notes.joinToString("; ") + ")" else "") + "\n")
         var saved = 0
         val credits = File(project.dir, "assets/credits.txt")
