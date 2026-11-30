@@ -285,6 +285,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         toolsAdd.addView(tool("CC", "ترجمة") { captionsDialog() })
         toolsAdd.addView(tool("Aa", "خطوط") { fontListDialog() })
         toolsAdd.addView(tool("\uD83D\uDCE6", "حزم") { packsDialog() })
+        toolsAdd.addView(tool("\uD83E\uDDEA", "اختبار") { selfTest() })
         toolsAdd.addView(tool("\u2630", "الطبقات") { showLayers() })
         toolsAdd.addView(tool("\u2795", "مسار") { trackTypeMenu() })
         toolsAdd.addView(tool("\uD83D\uDD07", "كتم") { toggleMute() })
@@ -1149,6 +1150,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         if (e == null) {
             val r = (reply ?: "").trim()
             if (r.isNotEmpty()) addBubble("assistant", r) else addBubble("error", "The agent finished without any text. The timeline may have changed: check it. (see ⋯ > Debug log)")
+            maybeScriptDialog()
             return
         }
         if (e is Agent.CancelledException) return
@@ -1255,12 +1257,61 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     }
 
     // ---------------------------------------------------------------- export
-    private fun startExportUi() {
-        if (Session.exporting) { exporter.cancel(); return }
-        startExport("reel_" + (System.currentTimeMillis() / 1000)) { }
+    private fun selfTest() {
+        if (Session.busy || Session.exporting) { Toast.makeText(this, "Wait for the agent or export to finish first", Toast.LENGTH_SHORT).show(); return }
+        Session.exporting = true
+        val w = addBubble("tool", "\uD83E\uDDEA self-test running (about 8 s of video, a minute or less)...")
+        SelfTest.run { report ->
+            Session.exporting = false
+            try { chatList.removeView(w) } catch (_: Throwable) {}
+            DebugLog.log("selftest: " + report.take(600))
+            addBubble(if (report.startsWith("\u2705")) "tool" else "error", report)
+            AlertDialog.Builder(this).setTitle("اختبار النظام / Self-test").setMessage(report)
+                .setPositiveButton("OK", null)
+                .setNeutralButton("Share") { _, _ -> val i = Intent(Intent.ACTION_SEND); i.type = "text/plain"; i.putExtra(Intent.EXTRA_TEXT, "ReelCode self-test\n$report"); startActivity(Intent.createChooser(i, "Share report")) }.show()
+        }
     }
 
-    private fun startExport(rawName: String, finish: (String) -> Unit) {
+    private fun maybeScriptDialog() {
+        if (!agent.scriptPending()) return
+        val tv = TextView(this); tv.text = agent.scriptDisplay(); tv.setPadding(dp(18), dp(10), dp(18), dp(6)); tv.textSize = 14f
+        val sv = android.widget.ScrollView(this); sv.addView(tv)
+        AlertDialog.Builder(this).setTitle("السكريبت / Script").setView(sv)
+            .setPositiveButton("موافق، ابنِ الفيديو") { _, _ ->
+                agent.approveScript()
+                input.setText("تمت الموافقة على السكريبت. ابنِ الفيديو الآن كاملاً حسب السكريبت المعتمد."); onSend(null)
+            }
+            .setNegativeButton("تعديل (اكتب ملاحظاتك)") { _, _ -> input.requestFocus() }
+            .setCancelable(false).show()
+    }
+
+    private fun startExportUi() {
+        if (Session.exporting) { exporter.cancel(); return }
+        val w = tl.root.optInt("width", 720); val h = tl.root.optInt("height", 1280); val fps = tl.root.optInt("fps", 30)
+        val dur = tl.duration()
+        val perf = Session.app.getSharedPreferences("rc_misc", 0).getFloat("export_fps", 0f)   // frames/s measured at 720x1280
+        fun est(pixels: Double): String = if (perf <= 0f) "الوقت غير معروف بعد (شغّل زر الاختبار مرة)" else { val sec = dur * fps / (perf * (720.0 * 1280.0 / pixels)); "الوقت المتوقع حوالي " + (if (sec < 90) "${sec.toInt()} ث" else "${(sec / 60).toInt() + 1} د") }
+        val k = 540.0 / Math.min(w, h)
+        val items = ArrayList<String>(); items.add("كامل ${w}x$h: " + est(w.toDouble() * h))
+        if (k < 1.0) items.add("مسودة سريعة (540p): " + est(w * k * h * k))
+        AlertDialog.Builder(this).setTitle("تصدير / Export  (${"%.0f".format(dur)}s)").setItems(items.toTypedArray()) { _, i ->
+            startExport("reel_" + (System.currentTimeMillis() / 1000) + (if (i == 1) "_draft" else ""), i == 1) { }
+        }.setNegativeButton("Cancel", null).show()
+    }
+
+    private fun draftRoot(src: JSONObject): JSONObject {
+        val r = JSONObject(src.toString()); val w = r.optInt("width", 720); val h = r.optInt("height", 1280)
+        val k = 540.0 / Math.min(w, h); if (k >= 1.0) return r
+        fun ev(x: Double) = (Math.round(x / 2.0) * 2).toInt().coerceAtLeast(2)
+        r.put("width", ev(w * k)).put("height", ev(h * k))
+        val tr = r.optJSONArray("tracks") ?: return r
+        for (i in 0 until tr.length()) { val t = tr.getJSONObject(i); val cs = t.optJSONArray("clips") ?: continue
+            for (j in 0 until cs.length()) { val c = cs.getJSONObject(j)
+                for (key in listOf("size", "stroke", "strokeW", "shadowR")) if (c.has(key) && c.optDouble(key, 0.0) > 0) c.put(key, Math.max(1.0, Math.round(c.optDouble(key) * k * 10) / 10.0)) } }
+        return r
+    }
+
+    private fun startExport(rawName: String, draft: Boolean = false, finish: (String) -> Unit) {
         if (Session.exporting) { finish("error: already exporting"); return }
         if (tl.duration() <= 0.0) { finish("error: timeline is empty"); addBubble("error", "Timeline is empty."); return }
         stopPlayback()
@@ -1269,12 +1320,13 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val name = rawName.replace(Regex("[^A-Za-z0-9_-]"), "_").ifEmpty { "reel" }
         val tmp = File(project.outDir, "$name.mp4")
-        val snap = JSONObject(tl.root.toString())
+        val snap = if (draft) draftRoot(tl.root) else JSONObject(tl.root.toString())
         val spec: AudioSpec? = null
         val progLine = addBubble("tool", "Exporting 0%")
         Notif.begin(Session.app, "Exporting video 0%")
         DebugLog.log("export start ${snap.optInt("width")}x${snap.optInt("height")} dur=${tl.duration()}")
         var lastPct = -1
+        val expT0 = System.currentTimeMillis()
         exporter.start(snap, tmp, spec, { f, total ->
             val pct = f * 100 / Math.max(1, total)
             progLine.text = "Exporting $pct%"
@@ -1282,6 +1334,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         }) { res ->
             Notif.end(Session.app)
             DebugLog.log("export finished: " + res.take(160))
+            try { if (res.startsWith("ok:")) { val secs = Math.max(0.5, (System.currentTimeMillis() - expT0) / 1000.0); val frames = tl.duration() * snap.optInt("fps", 30); val fpsNow = frames / secs * (snap.optInt("width", 720).toDouble() * snap.optInt("height", 1280) / (720.0 * 1280.0)); if (fpsNow > 0.5) Session.app.getSharedPreferences("rc_misc", 0).edit().putFloat("export_fps", fpsNow.toFloat()).apply() } } catch (_: Throwable) {}
             Session.exporting = false
             exportBtn.text = "Export"
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
