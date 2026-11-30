@@ -28,6 +28,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.FrameLayout
@@ -288,13 +289,15 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         toolsAdd.addView(tool("\uD83D\uDCE6", "حزم") { packsDialog() })
         toolsAdd.addView(tool("\uD83E\uDDEA", "اختبار") { selfTest() })
         toolsAdd.addView(tool("\u2630", "الطبقات") { showLayers() })
+        toolsAdd.addView(tool("</>", "كود") { showCodeDialog() })
         toolsAdd.addView(tool("\u2795", "مسار") { trackTypeMenu() })
         toolsAdd.addView(tool("\uD83D\uDD07", "كتم") { toggleMute() })
         toolsAdd.addView(tool("\u2796", "تصغير") { timelineView.pps = Math.max(20f, timelineView.pps / 1.4f); timelineView.invalidate() })
         toolsAdd.addView(tool("\u2795", "تكبير") { timelineView.pps = Math.min(400f, timelineView.pps * 1.4f); timelineView.invalidate() })
         toolsClip.addView(tool("\u270E", "تعديل") { editSelected() })
         toolsClip.addView(tool("\u2702", "تقسيم") { splitSelected() })
-        toolsClip.addView(tool("\u29C9", "نسخ") { duplicateSelected() })
+        toolsClip.addView(tool("2\u00D7", "نسخ") { duplicateSelected() })
+        toolsClip.addView(tool("\u21C4", "تبديل") { val p = selected(); if (p == null) Toast.makeText(this, "Select a clip first", Toast.LENGTH_SHORT).show() else if (clipKind(p.first, p.second) in listOf("image", "video", "audio")) showReplace(p.second.optString("id")) else Toast.makeText(this, "التبديل للصور والفيديو والصوت فقط", Toast.LENGTH_SHORT).show() })
         toolsClip.addView(tool("\u25C6", "حركة") { keyframeDialog() })
         toolsClip.addView(tool("\uD83D\uDDD1", "حذف") { deleteSelected() })
         toolsClip.addView(tool("\u2715", "تم") { timelineView.selClip = null; timelineView.invalidate(); updateTools() })
@@ -859,63 +862,186 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         return when (clipKind(tr, c)) { "text" -> c.optString("text").replace('\n', ' ').take(28); else -> c.optString("src").substringAfterLast('/').substringBeforeLast('.').take(28) }
     }
 
+    private fun kindIcon(k: String) = when (k) { "video" -> "\u25B6"; "image" -> "\u25A3"; "text" -> "T"; "shape" -> "\u25CF"; else -> "\u266A" }
+    private fun kindColor(k: String) = when (k) { "video" -> 0xFF3B82F6.toInt(); "image" -> 0xFF10B981.toInt(); "text" -> 0xFFF59E0B.toInt(); "shape" -> 0xFFEC4899.toInt(); else -> 0xFFA855F7.toInt() }
+
+    /** Draw order of every clip, top of the picture first (same rule as the renderer). */
+    private fun layerOrder(): List<Triple<JSONObject, JSONObject, Double>> {
+        val a = tl.tracks(); val n = a.length(); val out = ArrayList<Triple<JSONObject, JSONObject, Double>>()
+        for (ti in 0 until n) { val tr = a.getJSONObject(ti); val cs = tr.getJSONArray("clips")
+            for (j in 0 until cs.length()) { val c = cs.getJSONObject(j); val k = clipKind(tr, c); val ly = c.optInt("layer", 0).coerceIn(-9, 9)
+                val z = if (k == "audio") -99999.0 else if (k == "video") (n - ti).toDouble() else if (k == "text") (1000 + (n - ti) * 10 + ly).toDouble() else ((n - ti) * 10 + ly).toDouble() + j * 0.001
+                out.add(Triple(tr, c, z)) } }
+        return out.sortedByDescending { it.third }
+    }
+
     private fun showLayers() {
-        val col = LinearLayout(this); col.orientation = LinearLayout.VERTICAL; col.setPadding(dp(8), dp(6), dp(8), dp(6))
-        val sv = ScrollView(this); sv.addView(col)
+        val col = LinearLayout(this); col.orientation = LinearLayout.VERTICAL; col.setPadding(dp(8), dp(6), dp(8), dp(10)); col.setBackgroundColor(C_BG)
+        val sv = ScrollView(this); sv.addView(col); sv.setBackgroundColor(C_BG)
         lateinit var dlg: AlertDialog
-        fun lb(text: String, on: Boolean, f: () -> Unit): TextView {
-            val t = TextView(this); t.text = text; t.textSize = 16f; t.gravity = Gravity.CENTER; t.setPadding(dp(8), dp(6), dp(8), dp(6))
-            t.setTextColor(if (on) Color.WHITE else 0xFF6B7280.toInt()); t.minWidth = dp(40); t.setOnClickListener { f() }; return t
+        fun chip(text: String, on: Boolean, label: String, f: () -> Unit): LinearLayout {
+            val b = LinearLayout(this); b.orientation = LinearLayout.VERTICAL; b.gravity = Gravity.CENTER; b.setPadding(dp(6), dp(3), dp(6), dp(3))
+            b.background = bg(if (on) 0xFF2D3A55.toInt() else C_CARD, 8)
+            val t = TextView(this); t.text = text; t.textSize = 15f; t.gravity = Gravity.CENTER; t.setTextColor(if (on) Color.WHITE else 0xFF6B7280.toInt())
+            val l = TextView(this); l.text = label; l.textSize = 9f; l.gravity = Gravity.CENTER; l.setTextColor(C_DIM); l.setSingleLine(true)
+            b.addView(t); b.addView(l); b.minimumWidth = dp(44); b.setOnClickListener { f() }
+            val lp = LinearLayout.LayoutParams(-2, -2); lp.leftMargin = dp(3); b.layoutParams = lp; return b
         }
         fun rename(cur: String, apply: (String) -> Unit) {
             val e = EditText(this); e.setText(cur); e.setSingleLine(true)
-            AlertDialog.Builder(this).setTitle("Rename").setView(e).setPositiveButton("OK") { _, _ -> tl.snapshot(); apply(e.text.toString().trim()); tl.save(); refreshAll() ; showLayersRefresh?.invoke() }.setNegativeButton("Cancel", null).show()
+            AlertDialog.Builder(this).setTitle("تسمية / Rename").setView(e).setPositiveButton("OK") { _, _ -> tl.snapshot(); apply(TextFix.fix(e.text.toString()).trim()); tl.save(); refreshAll(); showLayersRefresh?.invoke() }.setNegativeButton("Cancel", null).show()
+        }
+        fun commit() { tl.save(); refreshAll(); showLayersRefresh?.invoke() }
+        fun move(tr: JSONObject, c: JSONObject, up: Boolean) {
+            val ord = layerOrder(); val i = ord.indexOfFirst { it.second === c }; val j = if (up) i - 1 else i + 1
+            if (j < 0 || j >= ord.size) { Toast.makeText(this, if (up) "already on top" else "already at the bottom", Toast.LENGTH_SHORT).show(); return }
+            val o = ord[j]; val k1 = clipKind(tr, c); val k2 = clipKind(o.first, o.second)
+            if (k1 == "audio" || k2 == "audio") { Toast.makeText(this, "audio has no picture order", Toast.LENGTH_SHORT).show(); return }
+            tl.snapshot()
+            if (o.first === tr && k1 != "video") {
+                val l1 = c.optInt("layer", 0); val l2 = o.second.optInt("layer", 0)
+                if (l1 != l2) { c.put("layer", l2); o.second.put("layer", l1) } else c.put("layer", (l1 + (if (up) 1 else -1)).coerceIn(-9, 9))
+            } else {
+                val a = tl.tracks(); var ia = -1; var ib = -1
+                for (x in 0 until a.length()) { if (a.getJSONObject(x) === tr) ia = x; if (a.getJSONObject(x) === o.first) ib = x }
+                if (ia >= 0 && ib >= 0 && a.getJSONObject(ia).optString("type") == a.getJSONObject(ib).optString("type")) { val t1 = a.getJSONObject(ia); val t2 = a.getJSONObject(ib); a.put(ia, t2); a.put(ib, t1) }
+                else { Toast.makeText(this, "Text sits above images, images above video (fixed order)", Toast.LENGTH_LONG).show(); return }
+            }
+            commit()
         }
         fun rebuild() {
             col.removeAllViews()
+            val ord = layerOrder()
+            val hint = TextView(this); hint.text = "الأعلى = فوق في الصورة   |   اضغط = اذهب للعنصر   |   ضغطة مطولة = إعادة تسمية"; hint.textSize = 11f; hint.setTextColor(C_DIM); hint.setPadding(dp(4), 0, dp(4), dp(6)); col.addView(hint)
+            if (ord.isEmpty()) { val e = TextView(this); e.text = "لا توجد عناصر بعد"; e.setTextColor(C_DIM); e.setPadding(dp(8), dp(16), dp(8), dp(16)); col.addView(e) }
+            for ((idx, o) in ord.withIndex()) {
+                val tr = o.first; val c = o.second; val k = clipKind(tr, c)
+                val hid = c.optBoolean("hidden") || tr.optBoolean("hidden"); val lk = c.optBoolean("locked") || tr.optBoolean("locked")
+                val card = LinearLayout(this); card.orientation = LinearLayout.VERTICAL; card.setPadding(dp(8), dp(6), dp(8), dp(6))
+                val sel = timelineView.selClip == c.optString("id")
+                card.background = bg(if (sel) 0xFF26324A.toInt() else C_CARD, 10)
+                val top = LinearLayout(this); top.orientation = LinearLayout.HORIZONTAL; top.gravity = Gravity.CENTER_VERTICAL
+                val num = TextView(this); num.text = (idx + 1).toString(); num.textSize = 12f; num.setTextColor(C_DIM); num.minWidth = dp(20); top.addView(num)
+                val ic = TextView(this); ic.text = kindIcon(k); ic.textSize = 14f; ic.gravity = Gravity.CENTER; ic.setTextColor(Color.WHITE); ic.background = bg(kindColor(k), 8); ic.layoutParams = LinearLayout.LayoutParams(dp(30), dp(30)).also { it.rightMargin = dp(8) }; top.addView(ic)
+                val nmv = LinearLayout(this); nmv.orientation = LinearLayout.VERTICAL
+                val nm = TextView(this); nm.text = TextFix.fix(layerLabel(tr, c)).ifEmpty { k }; nm.textSize = 14f; nm.setSingleLine(true); nm.setTextColor(if (hid) 0xFF6B7280.toInt() else C_TXT); nm.setTypeface(null, Typeface.BOLD)
+                val st = c.optDouble("start", 0.0); val du = c.optDouble("dur", 0.0)
+                val tm = TextView(this); tm.text = "%.1f".format(java.util.Locale.US, st) + "s \u2192 " + "%.1f".format(java.util.Locale.US, st + du) + "s   (" + "%.1f".format(java.util.Locale.US, du) + "s)" + (if (hid) "   [مخفي]" else "") + (if (lk) "   [مقفل]" else ""); tm.textSize = 11f; tm.setTextColor(C_DIM)
+                nmv.addView(nm); nmv.addView(tm); top.addView(nmv, LinearLayout.LayoutParams(0, -2, 1f))
+                card.addView(top)
+                card.setOnClickListener { timelineView.selClip = c.optString("id"); timelineView.selTrack = tr.optString("id"); onSelect(); dlg.dismiss() }
+                card.setOnLongClickListener { rename(c.optString("name")) { v -> if (v.isEmpty()) c.remove("name") else c.put("name", v) }; true }
+                val acts = LinearLayout(this); acts.orientation = LinearLayout.HORIZONTAL; acts.gravity = Gravity.END; acts.setPadding(0, dp(4), 0, 0)
+                acts.addView(chip(if (hid) "\u2014" else "\u25C9", !hid, if (hid) "مخفي" else "ظاهر") { tl.snapshot(); c.put("hidden", !c.optBoolean("hidden")); commit() })
+                acts.addView(chip(if (lk) "x" else "o", lk, if (lk) "مقفل" else "حر") { tl.snapshot(); c.put("locked", !c.optBoolean("locked")); commit() })
+                acts.addView(chip("\u25B2", idx > 0, "فوق") { move(tr, c, true) })
+                acts.addView(chip("\u25BC", idx < ord.size - 1, "تحت") { move(tr, c, false) })
+                if (k == "image" || k == "video" || k == "audio") acts.addView(chip("\u21C4", true, "تبديل") { dlg.dismiss(); showReplace(c.optString("id")) })
+                card.addView(acts)
+                col.addView(card, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(6) })
+            }
+            val tt = TextView(this); tt.text = "المسارات"; tt.textSize = 12f; tt.setTextColor(C_DIM); tt.setPadding(dp(4), dp(14), dp(4), dp(4)); col.addView(tt)
             val a = tl.tracks()
             for (i in 0 until a.length()) {
                 val tr = a.getJSONObject(i)
-                val head = LinearLayout(this); head.orientation = LinearLayout.HORIZONTAL; head.gravity = Gravity.CENTER_VERTICAL
-                head.setBackgroundColor(0xFF262B35.toInt()); head.setPadding(dp(6), dp(2), dp(4), dp(2))
-                val ic = TextView(this); ic.text = when (tr.optString("type")) { "video" -> "\u25B6"; "image" -> "\u25A3"; "text" -> "T"; else -> "\u266A" }
-                ic.setTextColor(Color.WHITE); ic.setPadding(dp(4), 0, dp(8), 0); head.addView(ic)
-                val nm = TextView(this); nm.text = tr.optString("name"); nm.textSize = 14f; nm.setTypeface(null, Typeface.BOLD); nm.setTextColor(C_TXT); nm.setSingleLine(true)
+                val head = LinearLayout(this); head.orientation = LinearLayout.HORIZONTAL; head.gravity = Gravity.CENTER_VERTICAL; head.background = bg(0xFF262B35.toInt(), 8); head.setPadding(dp(6), dp(3), dp(4), dp(3))
+                val ic = TextView(this); ic.text = kindIcon(tr.optString("type")); ic.setTextColor(kindColor(tr.optString("type"))); ic.setPadding(dp(4), 0, dp(8), 0); head.addView(ic)
+                val nm = TextView(this); nm.text = tr.optString("name"); nm.textSize = 13f; nm.setTextColor(C_TXT); nm.setSingleLine(true)
                 nm.setOnClickListener { rename(tr.optString("name")) { tr.put("name", it.ifEmpty { tr.optString("name") }) } }
                 head.addView(nm, LinearLayout.LayoutParams(0, -2, 1f))
-                head.addView(lb(if (tr.optBoolean("hidden")) "\u2014" else "\uD83D\uDC41", !tr.optBoolean("hidden")) { tl.snapshot(); tr.put("hidden", !tr.optBoolean("hidden")); tl.save(); refreshAll(); rebuild() })
-                head.addView(lb(if (tr.optBoolean("locked")) "\uD83D\uDD12" else "\uD83D\uDD13", tr.optBoolean("locked")) { tl.snapshot(); tr.put("locked", !tr.optBoolean("locked")); tl.save(); refreshAll(); rebuild() })
-                head.addView(lb("S", tr.optBoolean("solo")) { tl.snapshot(); tr.put("solo", !tr.optBoolean("solo")); tl.save(); refreshAll(); rebuild() })
-                head.addView(lb(if (tr.optBoolean("muted")) "\uD83D\uDD07" else "\uD83D\uDD0A", !tr.optBoolean("muted")) { tl.snapshot(); tr.put("muted", !tr.optBoolean("muted")); tl.save(); refreshAll(); rebuild() })
-                fun moveTrack(dir: Int) {
-                    val j = i + dir
-                    if (j < 0 || j >= a.length() || a.getJSONObject(j).optString("type") != tr.optString("type")) { Toast.makeText(this, "Tracks of different kinds keep their fixed order (text above images above video)", Toast.LENGTH_SHORT).show(); return }
-                    tl.snapshot(); val o = a.getJSONObject(j); a.put(j, tr); a.put(i, o); tl.save(); refreshAll(); rebuild()
-                }
-                head.addView(lb("\u25B2", true) { moveTrack(-1) }); head.addView(lb("\u25BC", true) { moveTrack(1) })
-                col.addView(head, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(8) })
-                val cs = tr.getJSONArray("clips")
-                for (j in 0 until cs.length()) {
-                    val c = cs.getJSONObject(j)
-                    val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL; row.setPadding(dp(18), 0, dp(4), 0)
-                    val l = TextView(this); l.text = layerLabel(tr, c) + "  " + "%.1f".format(c.optDouble("start", 0.0)) + "s"; l.textSize = 13f; l.setSingleLine(true)
-                    l.setTextColor(if (c.optBoolean("hidden")) 0xFF6B7280.toInt() else C_TXT)
-                    l.setOnClickListener { timelineView.selClip = c.optString("id"); timelineView.selTrack = tr.optString("id"); onSelect(); dlg.dismiss() }
-                    l.setOnLongClickListener { rename(c.optString("name")) { v -> if (v.isEmpty()) c.remove("name") else c.put("name", v) }; true }
-                    row.addView(l, LinearLayout.LayoutParams(0, -2, 1f))
-                    row.addView(lb(if (c.optBoolean("hidden")) "\u2014" else "\uD83D\uDC41", !c.optBoolean("hidden")) { tl.snapshot(); c.put("hidden", !c.optBoolean("hidden")); tl.save(); refreshAll(); rebuild() })
-                    row.addView(lb(if (c.optBoolean("locked")) "\uD83D\uDD12" else "\uD83D\uDD13", c.optBoolean("locked")) { tl.snapshot(); c.put("locked", !c.optBoolean("locked")); tl.save(); refreshAll(); rebuild() })
-                    row.addView(lb("\u25B2", true) { tl.snapshot(); c.put("layer", Math.min(9, c.optInt("layer", 0) + 1)); tl.save(); refreshAll(); rebuild() })
-                    row.addView(lb("\u25BC", true) { tl.snapshot(); c.put("layer", Math.max(-9, c.optInt("layer", 0) - 1)); tl.save(); refreshAll(); rebuild() })
-                    col.addView(row)
-                }
-                if (cs.length() == 0) { val e = TextView(this); e.text = "  (empty)"; e.textSize = 12f; e.setTextColor(C_DIM); col.addView(e) }
+                head.addView(chip(if (tr.optBoolean("hidden")) "\u2014" else "\u25C9", !tr.optBoolean("hidden"), "عرض") { tl.snapshot(); tr.put("hidden", !tr.optBoolean("hidden")); commit() })
+                head.addView(chip(if (tr.optBoolean("locked")) "x" else "o", tr.optBoolean("locked"), "قفل") { tl.snapshot(); tr.put("locked", !tr.optBoolean("locked")); commit() })
+                head.addView(chip("S", tr.optBoolean("solo"), "منفرد") { tl.snapshot(); tr.put("solo", !tr.optBoolean("solo")); commit() })
+                head.addView(chip(if (tr.optBoolean("muted")) "M" else "\u266A", !tr.optBoolean("muted"), "صوت") { tl.snapshot(); tr.put("muted", !tr.optBoolean("muted")); commit() })
+                col.addView(head, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(4) })
             }
         }
         showLayersRefresh = { rebuild() }
         rebuild()
-        dlg = AlertDialog.Builder(this).setTitle("Layers  (tap name = jump, long-press clip = rename)").setView(sv).setPositiveButton("Close", null).create()
+        dlg = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("الطبقات / Layers").setView(sv).setPositiveButton("إغلاق", null).create()
         dlg.show()
+        try { dlg.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(C_BG)) } catch (_: Throwable) {}
+    }
+
+    // ---------------------------------------------------------------- replace clip media
+    private var codeLast: CodeArt.Out? = null
+    /** Code (SVG / HTML+CSS) to element: preview then one-tap insert at the playhead. */
+    private fun showCodeDialog() {
+        val col = LinearLayout(this); col.orientation = LinearLayout.VERTICAL; col.setPadding(dp(12), dp(8), dp(12), dp(4))
+        val et = EditText(this); et.hint = "الصق كود SVG أو HTML/CSS هنا"; et.setTextColor(C_TXT); et.setHintTextColor(C_DIM); et.textSize = 12f; et.minLines = 5; et.maxLines = 9; et.gravity = Gravity.TOP or Gravity.START
+        et.typeface = Typeface.MONOSPACE; et.setHorizontallyScrolling(false)
+        val anim = CheckBox(this); anim.text = "متحرك (CSS animation) – حتى 60 إطار"; anim.setTextColor(C_TXT)
+        val sz = EditText(this); sz.setText("600"); sz.inputType = android.text.InputType.TYPE_CLASS_NUMBER; sz.setTextColor(C_TXT); sz.hint = "العرض px"
+        val secs = EditText(this); secs.setText("2"); secs.inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL; secs.setTextColor(C_TXT); secs.hint = "المدة s"
+        val row = LinearLayout(this); row.addView(sz, LinearLayout.LayoutParams(0, -2, 1f)); row.addView(secs, LinearLayout.LayoutParams(0, -2, 1f))
+        val pv = ImageView(this); pv.setBackgroundColor(0xFF444444.toInt()); pv.adjustViewBounds = true; pv.scaleType = ImageView.ScaleType.FIT_CENTER
+        val status = TextView(this); status.setTextColor(C_DIM); status.textSize = 12f
+        col.addView(et); col.addView(anim); col.addView(row); col.addView(status); col.addView(pv, LinearLayout.LayoutParams(-1, dp(180)))
+        val note = TextView(this); note.text = "الحدود: JavaScript المعقد و Lottie يظهران في المعاينة فقط، والمتحرك محدود بـ 60 إطار / 540px للهاتف الضعيف."; note.textSize = 10f; note.setTextColor(C_DIM); col.addView(note)
+        codeLast = null
+        val sv = ScrollView(this); sv.addView(col)
+        val dlg = AlertDialog.Builder(this).setTitle("كود إلى عنصر").setView(sv).setPositiveButton("إدراج", null).setNeutralButton("معاينة", null).setNegativeButton("إغلاق", null).create()
+        dlg.show()
+        fun run(insert: Boolean) {
+            val code = et.text.toString(); val w = sz.text.toString().toIntOrNull() ?: 600; val animated = anim.isChecked; val sec = secs.text.toString().toDoubleOrNull() ?: 2.0
+            status.text = "جاري التحويل…"
+            Thread {
+                val o = try { CodeArt.convert(project, code, w, w, animated, sec, 10) } catch (e: Throwable) { CodeArt.Out(false, "error: ${e.message}") }
+                runOnUiThread {
+                    if (!o.ok) { status.text = o.message.take(300); return@runOnUiThread }
+                    codeLast = o
+                    try { val f = project.resolve(o.dirRel + (if (o.still && o.dirRel.endsWith(".png")) "" else "/f0001.png")); if (f != null) pv.setImageBitmap(BitmapFactory.decodeFile(f.absolutePath)) } catch (_: Throwable) {}
+                    status.text = if (o.still) "جاهز: صورة ${o.w}x${o.h}" else "جاهز: ${o.frames} إطار ${o.w}x${o.h} (المعاينة = أول إطار)"
+                    if (insert) {
+                        val cw = tl.width.toDouble(); val ch = tl.height.toDouble(); val wf = Math.min(0.9, o.w / cw)
+                        val c = JSONObject().put("track", "image").put("fit", "contain").put("dup_ok", true).put("srcW", o.w).put("srcH", o.h).put("start", curT).put("x", 0.5).put("y", 0.5).put("anim", "none")
+                            .put("w", wf).put("h", wf * cw / ch * o.h / Math.max(1, o.w))
+                        if (o.still) c.put("src", if (o.dirRel.endsWith(".png")) o.dirRel else o.dirRel + "/f0001.png").put("dur", 3.0)
+                        else c.put("kind", "seq").put("src", o.dirRel + "/f0001.png").put("pattern", o.dirRel + "/f%04d.png").put("frames", o.frames).put("fps", o.fps).put("loop", true).put("dur", Math.max(2.0, o.frames / Math.max(1.0, o.fps)))
+                        val r = tl.tool("add_clip", c); selectLastAdded(r); refreshAll(); dlg.dismiss()
+                        if (r.startsWith("error")) Toast.makeText(this, r.take(160), Toast.LENGTH_LONG).show()
+                    }
+                }
+            }.start()
+        }
+        dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { run(false) }
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { run(true) }
+    }
+
+    private var replaceId: String? = null
+    private fun showReplace(id: String) {
+        val p = tl.findClip(id) ?: return
+        val k = clipKind(p.first, p.second)
+        val opts = ArrayList<String>(); opts.add("من ملفات المشروع / Project media"); opts.add("من المعرض / Gallery"); if (k == "image") opts.add("من مكتبة العناصر / Element library")
+        AlertDialog.Builder(this).setTitle("تبديل / Replace ($k)").setItems(opts.toTypedArray()) { _, w ->
+            when (w) {
+                0 -> {
+                    val dir = File(project.dir, "assets"); val files = (dir.listFiles() ?: emptyArray()).filter { it.isFile && sniffKind(it, it.name) == k }.sortedByDescending { it.lastModified() }.take(80)
+                    if (files.isEmpty()) Toast.makeText(this, "لا توجد ملفات من هذا النوع", Toast.LENGTH_LONG).show()
+                    else AlertDialog.Builder(this).setTitle("اختر الملف").setItems(files.map { it.name }.toTypedArray()) { _, i -> doReplace(id, "assets/" + files[i].name) }.show()
+                }
+                1 -> { replaceId = id; pickKind = k
+                    val i = Intent(Intent.ACTION_GET_CONTENT); i.type = when (k) { "video" -> "video/*"; "image" -> "image/*"; else -> "audio/*" }; i.addCategory(Intent.CATEGORY_OPENABLE)
+                    startActivityForResult(Intent.createChooser(i, "Replace"), 12) }
+                else -> {
+                    val names = Registry.elementNames().take(400)
+                    AlertDialog.Builder(this).setTitle("عنصر من المكتبة").setItems(names.toTypedArray()) { _, i ->
+                        Thread { val r = try { replaceWithElement(id, names[i]) } catch (e: Throwable) { "error: ${e.message}" }; runOnUiThread { Toast.makeText(this, r.take(120), Toast.LENGTH_LONG).show(); refreshAll() } }.start()
+                    }.show()
+                }
+            }
+        }.show()
+    }
+    private fun replaceWithElement(id: String, el: String): String {
+        val r = agent.gen.addElement(JSONObject().put("name", el))
+        val nid = Regex("clip (c\\w+)").find(r)?.groupValues?.get(1) ?: return r
+        val src = tl.findClip(nid)?.second?.optString("src") ?: return "error: element not placed"
+        tl.tool("delete_clip", JSONObject().put("id", nid))
+        return tl.tool("replace_clip", JSONObject().put("id", id).put("src", src))
+    }
+    private fun doReplace(id: String, src: String) {
+        val r = tl.tool("replace_clip", JSONObject().put("id", id).put("src", src))
+        Toast.makeText(this, if (r.startsWith("error")) r.take(140) else "تم التبديل", Toast.LENGTH_LONG).show(); refreshAll()
     }
     private var showLayersRefresh: (() -> Unit)? = null
 
@@ -978,6 +1104,23 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                     val r = Registry.install(tmp, nm); tmp.delete(); r
                 } catch (e: Throwable) { "error: ${e.message}" }
                 runOnUiThread { addBubble(if (res.startsWith("error")) "error" else "tool", res) }
+            }.start()
+            return
+        }
+        if (requestCode == 12 && resultCode == RESULT_OK && data?.data != null) {
+            val u = data.data!!; val rid = replaceId; val rk = pickKind
+            Thread {
+                val rel = try {
+                    var name = "file_" + System.currentTimeMillis()
+                    contentResolver.query(u, null, null, null, null)?.use { c -> val ix = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (c.moveToFirst() && ix >= 0) name = c.getString(ix) ?: name }
+                    name = name.replace(Regex("[^A-Za-z0-9._-]"), "_"); if (name.startsWith(".")) name = "f$name"
+                    var dest = File(project.dir, "assets/$name"); dest.parentFile?.mkdirs(); var k = 1
+                    while (dest.exists()) dest = File(project.dir, "assets/${k++}_$name")
+                    contentResolver.openInputStream(u)?.use { ins -> dest.outputStream().use { o -> ins.copyTo(o) } }
+                    if (rk == "image") dest = shrinkImage(dest)
+                    "assets/" + dest.name
+                } catch (e: Throwable) { null }
+                runOnUiThread { if (rel == null || rid == null) Toast.makeText(this, "Import failed", Toast.LENGTH_LONG).show() else doReplace(rid, rel) }
             }.start()
             return
         }
@@ -1226,7 +1369,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         else {
             val batches = ts.chunked(4)
             for ((bi, b) in batches.withIndex()) {
-                val prompt = "You are a senior film editor reviewing the ASSEMBLY of a ${"%.1f".format(java.util.Locale.US, d)}s video (canvas ${tl.width}x${tl.height}), not single scenes. These frames are in time order at " + b.joinToString(", ") { "%.1fs".format(java.util.Locale.US, it) } + " (part ${bi + 1} of ${batches.size}; frames close together are the two sides of a cut). Judge the whole:\n" +
+                val prompt = "You are a senior film editor reviewing the ASSEMBLY of a ${"%.1f".format(java.util.Locale.US, d)}s video (canvas ${tl.width}x${tl.height}), not single scenes. These frames are in time order at " + b.joinToString(", ") { "%.1fs".format(java.util.Locale.US, it) } + " (part ${bi + 1} of ${batches.size}; frames close together are the two sides of a cut). Judge the whole. Also flag as HIGH any visible literal backslash-n, backslash, raw markup or {placeholder} text:\n" +
                     "1 CONTINUITY across a cut: same palette, brightness, fonts and title position, or a jarring jump?\n2 FLOW: does each frame lead to the next, is the cut or transition motivated, is there a visual rhyme?\n3 CONSISTENCY: one visual identity, one text style, one photo treatment (do some photos look colour graded differently?).\n4 REPETITION: same layout or image repeated.\n5 HOOK and ENDING: first frame grabs, last frame closes.\n6 PACING hints from how much changes between frames.\n" +
                     "Answer max 140 words, one finding per line: 'W | time range | issue | exact fix (which clip property or which tool)'. If it all flows write 'OK: flows well'."
                 val r = visionAsk(prompt, b)
@@ -1297,6 +1440,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             "7 REAL VS FAKE: if the request was for real photos, any cartoon, SVG or crude drawn map, fake flag, invented portrait, wrong-subject picture or AI-looking artefact is a defect. Say what the image really shows.\n" +
             "8 ARABIC: wrong direction, unjoined or reversed letters, missing glyph boxes.\n" +
             "9 STYLE: inconsistent palette, fonts, title position; weak hierarchy.\n" +
+            "10 ESCAPES: any visible backslash, a literal \\n, raw markup, braces like {title} or placeholder text on screen is a HIGH defect. Name the scene and the text.\n" +
             "Answer in this exact format, max 170 words: one line per finding 'F<frame> | <clip id or area> | <check name> | HIGH or LOW | <what is wrong> | <exact fix: which property to set, to what value>'. HIGH = unreadable, cut off, fake or broken. If a check passes write nothing for it. If there are no findings write exactly 'OK: all 9 checks passed' and name the frames you looked at. " + (if (focus.isNotEmpty()) "Extra focus: $focus" else "")))
         var got = 0
         for (t in ts) {
