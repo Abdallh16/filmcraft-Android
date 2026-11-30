@@ -34,6 +34,10 @@ private fun fbuf(a: FloatArray): FloatBuffer {
 
 private fun num(o: JSONObject, k: String, d: Double): Double = if (o.has(k) && !o.isNull(k)) o.optDouble(k, d) else d
 private fun clamp(v: Double, a: Double, b: Double) = Math.max(a, Math.min(b, v))
+    private fun wph(c: JSONObject) = ((c.optString("id").hashCode() and 255) / 40.0)
+    /** Slow paper wiggle: sum of two sines, amplitude amp, per-clip phase. */
+    private fun wig(c: JSONObject, u: Double, amp: Double, k: Int): Double { val p = wph(c) + k * 2.1; return amp * (0.6 * Math.sin(u * (0.9 + 0.35 * k) + p) + 0.4 * Math.sin(u * (2.3 + 0.5 * k) + p * 1.7)) }
+
 private fun outCubic(x: Double) = 1 - Math.pow(1 - x, 3.0)
 private fun outBack(x: Double): Double { val c1 = 1.70158; val c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3.0) + c1 * Math.pow(x - 1, 2.0) }
 
@@ -343,7 +347,7 @@ class Compositor(private val projectDir: File) {
 
     /** Text with optional per-word colours: hl = index of the highlighted word, *word* markup = emphasis colour, upper = uppercase. */
     private fun styledText(c: JSONObject, hlCol: Int, emCol: Int): CharSequence {
-        var t = c.optString("text", "")
+        var t = TextFix.fix(c.optString("text", ""))
         if (c.optBoolean("upper", false)) t = t.uppercase()
         val sb = android.text.SpannableStringBuilder()
         val words = t.split(' ')
@@ -574,6 +578,11 @@ class Compositor(private val projectDir: File) {
             "slide-up" -> { ty = (1 - outCubic(clamp(u / 0.5, 0.0, 1.0))) * 80; op = Math.min(fadeIn, fadeOut) }
             "slide-left" -> { tx = (1 - outCubic(clamp(u / 0.5, 0.0, 1.0))) * 140; op = Math.min(fadeIn, fadeOut) }
             "pop" -> { sc *= 0.6 + 0.4 * outBack(clamp(u / 0.45, 0.0, 1.0)); op = fadeOut }
+            "paper-slide", "paper-slide-right" -> { val p = outCubic(clamp(u / 0.5, 0.0, 1.0)); val sg = if (a == "paper-slide") -1.0 else 1.0; tx = sg * (1 - p) * W * 0.6 + wig(c, u, 3.0, 0); animRot = sg * (1 - p) * 4 + wig(c, u, 0.5, 1); ty = wig(c, u, 2.0, 2); op = fadeOut }
+            "paper-drop" -> { val p = outBack(clamp(u / 0.55, 0.0, 1.0)); ty = -(1 - p) * H * 0.5 + wig(c, u, 2.0, 2); animRot = (1 - clamp(u / 0.55, 0.0, 1.0)) * -3 + wig(c, u, 0.5, 1); op = Math.min(1.0, u / 0.15) * fadeOut }
+            "stamp" -> { val p = clamp(u / 0.28, 0.0, 1.0); sc *= 1 + (1 - outCubic(p)) * 0.7; animRot = (1 - p) * 6; op = Math.min(1.0, u / 0.1) * fadeOut }
+            "paper-reveal" -> { maskT = 1f; maskP = outCubic(clamp(u / 0.6, 0.0, 1.0)).toFloat(); tx = wig(c, u, 2.0, 0); animRot = wig(c, u, 0.4, 1); op = fadeOut }
+            "wiggle" -> { tx = wig(c, u, 3.0, 0); ty = wig(c, u, 2.0, 2); animRot = wig(c, u, 0.5, 1); sc *= 1 + 0.004 * Math.sin(u * 1.3 + wph(c)); op = Math.min(fadeIn, fadeOut) }
         }
         // transition into the clip
         val tr = c.optString("trans", "none")
