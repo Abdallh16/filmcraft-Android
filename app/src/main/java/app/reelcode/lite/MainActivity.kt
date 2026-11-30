@@ -1225,10 +1225,31 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         val d = tl.duration()
         val content = JSONArray()
         val focus = args.optString("focus")
+        // what is on screen at those times, so the reviewer can name clip ids and compare real colours with what it sees
+        val onScreen = StringBuilder()
+        try {
+            val tr = tl.tracks()
+            for (i in 0 until tr.length()) { val t0 = tr.getJSONObject(i); val cs = t0.getJSONArray("clips")
+                for (j in 0 until cs.length()) { val c = cs.getJSONObject(j); val k = clipKind(t0, c); if (k != "text" && k != "image" && k != "video") continue
+                    val s0 = c.optDouble("start", 0.0); val e0 = s0 + c.optDouble("dur", 0.0)
+                    if (ts.none { it >= s0 - 0.01 && it <= e0 + 0.01 }) continue
+                    if (onScreen.length > 2200) continue
+                    onScreen.append("- ${c.optString("id")} $k " + (if (k == "text") "\"${c.optString("text").take(40).replace("\n", " ")}\" color ${c.optString("color").ifEmpty { "#FFFFFF" }} size ${c.optInt("size", 64)} at x ${"%.2f".format(java.util.Locale.US, c.optDouble("x", 0.5))} y ${"%.2f".format(java.util.Locale.US, c.optDouble("y", 0.5))}" else (c.optString("src").takeLast(34) + " layer ${c.optInt("layer", 0)}")) + "\n") } }
+        } catch (_: Throwable) {}
         content.put(JSONObject().put("type", "text").put("text",
-            "You are a strict video-editing QA reviewer. Canvas ${tl.width}x${tl.height}. These are ${ts.size} frames at times " + ts.joinToString(", ") { "%.1fs".format(java.util.Locale.US, it) } + " of a ${"%.1f".format(java.util.Locale.US, d)}s video. " +
-            "For each frame list concrete problems only: text overlapping other text or faces, unreadable or low-contrast text, text cut off or outside the frame, empty or black areas, ugly or repetitive background, mismatched style, wrong Arabic direction or broken Arabic letters, awkward layout. " +
-            "Then say what to change (which element, which direction). Max 120 words. If it looks fine say OK. " + (if (focus.isNotEmpty()) "Focus: $focus" else "")))
+            "You are a senior video QA reviewer (motion designer and colourist). Canvas ${tl.width}x${tl.height} (" + (if (tl.height > tl.width) "vertical, keep the top 10% and bottom 18% free of key text" else "horizontal") + "). You get ${ts.size} frames at " + ts.joinToString(", ") { "%.1fs".format(java.util.Locale.US, it) } + " of a ${"%.1f".format(java.util.Locale.US, d)}s video, in that order.\n" +
+            "Clips on screen at those times (ids, text colour, size):\n$onScreen\n" +
+            "Check EVERY item for EVERY frame and look carefully at the actual pixels:\n" +
+            "1 CONTRAST: compare each text with the pixels directly behind it. White text on a white or bright area, dark on dark, light text on a bright photo, thin text on a busy photo are defects (need ratio 4.5, 3 for huge text). If you cannot read a text, it is a defect even if its colour value looks fine.\n" +
+            "2 LEGIBILITY: text too small (under 4.5% of the short side), too many lines or words, crowded.\n" +
+            "3 CROPPING: subject, face or text cut by the frame edge, stretched or distorted photo.\n" +
+            "4 OVERLAP: text over text, text over a face or the focal point, elements stacked at the same place.\n" +
+            "5 SAFE AREA: key text outside the 8% margins or inside platform UI zones.\n" +
+            "6 BLANK: black, empty or flat areas, missing background, tiny lonely element.\n" +
+            "7 REAL VS FAKE: if the request was for real photos, any cartoon, SVG or crude drawn map, fake flag, invented portrait, wrong-subject picture or AI-looking artefact is a defect. Say what the image really shows.\n" +
+            "8 ARABIC: wrong direction, unjoined or reversed letters, missing glyph boxes.\n" +
+            "9 STYLE: inconsistent palette, fonts, title position; weak hierarchy.\n" +
+            "Answer in this exact format, max 170 words: one line per finding 'F<frame> | <clip id or area> | <check name> | HIGH or LOW | <what is wrong> | <exact fix: which property to set, to what value>'. HIGH = unreadable, cut off, fake or broken. If a check passes write nothing for it. If there are no findings write exactly 'OK: all 9 checks passed' and name the frames you looked at. " + (if (focus.isNotEmpty()) "Extra focus: $focus" else "")))
         var got = 0
         for (t in ts) {
             val latch = CountDownLatch(1)
@@ -1251,7 +1272,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             if (code !in 200..299) { DebugLog.log("vision HTTP $code ${text.take(200)}"); "error: vision model HTTP $code (${text.take(160)}). Not blocking: continue with check_timeline." }
             else {
                 val msg = JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
-                "vision review of $got frame(s) (the vision model DID run): " + msg.optString("content").trim().take(1500) + "\nNOW: fix every concrete problem listed with tool calls (move/resize/recolor/delete or re-add clips; text must be its own text clip centred over a shape, never typed into the shape), then call inspect_frames once more on the same times. In your final reply tell the user what vision found and what you changed."
+                "vision review of $got frame(s) (the vision model DID run): " + msg.optString("content").trim().take(1500) + "\nNOW: act on EVERY finding (HIGH first) with tool calls using the suggested fix: update_clip colour/size/position, add a dark overlay shape (opacity 0.45) under text, move text into the safe area, replace a fake or wrong image by a real one via wiki_images / search_media, delete empty clutter. Text must be its own text clip, never typed into a shape. If you disagree with a finding, say why in your reply. Then call inspect_frames again on the same times; repeat until OK (max 3 rounds). In your final reply tell the user what vision found and what you changed."
             }
         } catch (e: Throwable) { "error: vision call failed (${e.javaClass.simpleName}: ${e.message}). Not blocking: continue with check_timeline." }
     }
