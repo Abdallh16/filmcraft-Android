@@ -10,8 +10,8 @@ android {
         applicationId = "app.reelcode.lite"
         minSdk = 21
         targetSdk = 28
-        versionCode = 13
-        versionName = "0.13.0"
+        versionCode = 14
+        versionName = "0.13.1"
     }
     val ks = System.getenv("KEYSTORE_PATH")
     signingConfigs {
