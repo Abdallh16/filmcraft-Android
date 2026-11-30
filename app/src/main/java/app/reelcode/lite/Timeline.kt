@@ -297,6 +297,72 @@ class Timeline(val project: Project) {
     }
 
     /** Design checks the agent can act on: size, overlap, coverage, pacing, sound. */
+    /** Whole-video assembly metrics: pacing, transitions, consistency, audio coverage, repeats, hook and ending. Pure data, no model. */
+    fun assemblyReport(): String {
+        val dur = duration(); val sb = StringBuilder(); val issues = ArrayList<String>()
+        class V(val s: Double, val e: Double, val src: String, val trans: String, val anim: String, val layer: Double, val id: String)
+        val vis = ArrayList<V>(); val textFonts = HashMap<String, Int>(); val textCols = HashMap<String, Int>(); val anims = HashMap<String, Int>(); val titleY = ArrayList<Double>()
+        var audioCover = 0.0; val aSeg = ArrayList<Pair<Double, Double>>(); var musicVol = 0.0; var voice = false; val texts = ArrayList<Triple<Double, String, String>>()
+        val a = tracks()
+        for (i in 0 until a.length()) { val tr = a.getJSONObject(i); val cs = tr.getJSONArray("clips")
+            for (j in 0 until cs.length()) { val c = cs.getJSONObject(j); val k = clipKind(tr, c); val s = c.optDouble("start", 0.0); val d = c.optDouble("dur", 0.0)
+                if (k == "image" || k == "video") { if (c.optDouble("layer", 0.0) > -5 || c.optDouble("w", 1.0) >= 0.9) vis.add(V(s, s + d, c.optString("src"), c.optString("trans", "none"), c.optString("anim", "none"), c.optDouble("layer", 0.0), c.optString("id"))) }
+                if (k == "text") { val f = c.optString("font").ifEmpty { "default" }; textFonts[f] = (textFonts[f] ?: 0) + 1; val col = c.optString("color").ifEmpty { "#FFFFFF" }.lowercase(); textCols[col] = (textCols[col] ?: 0) + 1
+                    val an = c.optString("anim", "none"); anims[an] = (anims[an] ?: 0) + 1; if (c.optDouble("size", 64.0) >= Math.min(width, height) * 0.07) titleY.add(c.optDouble("y", 0.5)); texts.add(Triple(s, c.optString("id"), c.optString("text").take(50).replace("\n", " "))) }
+                if (k == "audio") { aSeg.add(s to (s + d)); if (c.optString("role") == "voice") voice = true else musicVol = Math.max(musicVol, c.optDouble("volume", 1.0)) }
+            } }
+        // pacing: visual starts of the main (non-background) visuals
+        val main = vis.filter { it.layer > -5 }.sortedBy { it.s }
+        val starts = main.map { it.s }.distinct()
+        val gaps = ArrayList<Double>(); for (i in 1 until starts.size) gaps.add(starts[i] - starts[i - 1])
+        if (gaps.isNotEmpty()) {
+            val avg = gaps.average(); val mn = gaps.min(); val mx = gaps.max(); val sd = Math.sqrt(gaps.map { (it - avg) * (it - avg) }.average())
+            sb.append("PACING: ${starts.size} visual cuts, interval avg ${"%.1f".format(avg)}s (min ${"%.1f".format(mn)}, max ${"%.1f".format(mx)}, spread ${"%.1f".format(sd)})\n")
+            if (gaps.size >= 6 && sd < avg * 0.12) issues.add("pacing is monotone (every cut about ${"%.1f".format(avg)}s); vary shot lengths (short hits, longer holds on key moments)")
+            if (mx > Math.max(7.0, avg * 2.5)) issues.add("one visual lasts ${"%.1f".format(mx)}s while the average is ${"%.1f".format(avg)}s: a dead spot, add a cut, ken-burns or a second visual")
+            if (mn < 0.6 && gaps.size > 3) issues.add("a cut lasts only ${"%.1f".format(mn)}s; too fast to read")
+        }
+        val trs = main.map { it.trans }.filter { it != "none" && it.isNotEmpty() }
+        sb.append("TRANSITIONS: ${trs.size} of ${main.size} visuals have one; kinds: ${trs.groupingBy { it }.eachCount().entries.joinToString(", ") { it.key + " x" + it.value }.ifEmpty { "none" }}\n")
+        if (main.size > 5 && trs.isEmpty()) issues.add("no transitions at all between ${main.size} visuals: every scene change is a hard cut; add trans (fade, slide, wipe) on scene changes")
+        if (trs.size >= 5 && trs.distinct().size > 4) issues.add("${trs.distinct().size} different transition kinds: inconsistent; use one main family plus one accent")
+        sb.append("TEXT STYLE: fonts ${textFonts.entries.joinToString(", ") { it.key + " x" + it.value }}; colours ${textCols.size}; entrance animations ${anims.entries.joinToString(", ") { it.key + " x" + it.value }}\n")
+        if (textFonts.size > 3) issues.add("${textFonts.size} different fonts in the video; limit to 2 (title + body)")
+        if (textCols.size > 5) issues.add("${textCols.size} different text colours; stick to the style bible palette")
+        if (titleY.size >= 4) { val ys = titleY.map { Math.round(it * 10).toInt() }.groupingBy { it }.eachCount(); if (ys.size > 3) issues.add("title position jumps around (${ys.size} different heights); keep headlines at one consistent y") }
+        // repeats
+        val rep = main.groupingBy { it.src }.eachCount().filter { it.value > 2 && it.key.isNotEmpty() }
+        if (rep.isNotEmpty()) issues.add("same media used more than twice: " + rep.entries.joinToString(", ") { it.key.substringAfterLast('/') + " x" + it.value })
+        for (i in 1 until main.size) if (main[i].src.isNotEmpty() && main[i].src == main[i - 1].src && main[i].s - main[i - 1].e < 0.3) { issues.add("the same media appears twice in a row at ${"%.1f".format(main[i].s)}s; use a different visual"); break }
+        // audio
+        aSeg.sortBy { it.first }; var cur = 0.0; for ((s, e) in aSeg) { if (e > cur) { audioCover += e - Math.max(s, cur); cur = e } }
+        sb.append("AUDIO: ${aSeg.size} clips, covering ${"%.0f".format(if (dur > 0) 100 * audioCover / dur else 0.0)}% of the video; voice ${if (voice) "yes" else "no"}; music volume ${"%.2f".format(musicVol)}\n")
+        if (dur > 12 && audioCover < dur * 0.75) issues.add("audio covers only ${"%.0f".format(100 * audioCover / dur)}% of the video; silence in the middle or at the end")
+        if (voice && musicVol > 0.5) issues.add("music volume ${"%.2f".format(musicVol)} is too loud under a voice-over; use 0.25-0.4 with duck")
+        // hook and ending
+        val firstVisible = (main.minOfOrNull { it.s } ?: 99.0); val firstText = texts.minOfOrNull { it.first } ?: 99.0
+        if (dur > 15 && Math.min(firstVisible, firstText) > 1.2) issues.add("nothing meaningful on screen in the first 1.2 s; add a hook (bold text or striking visual) at 0 s")
+        val lastEnd = main.maxOfOrNull { it.e } ?: 0.0
+        if (dur > 15 && lastEnd < dur - 0.5) issues.add("visuals end at ${"%.1f".format(lastEnd)}s but the video lasts ${"%.1f".format(dur)}s (black ending)")
+        if (dur > 20 && texts.none { it.first > dur - 6 }) issues.add("no closing text in the last 6 s (takeaway, call to action or credits)")
+        sb.append("\nSTORYBOARD (text in time order, for narrative flow):\n")
+        for (x in texts.sortedBy { it.first }.take(40)) sb.append("  ${"%.1f".format(x.first)}s ${x.third}\n")
+        sb.append("\nASSEMBLY ISSUES (code): " + (if (issues.isEmpty()) "none found\n" else "\n" + issues.joinToString("\n") { "- $it" } + "\n"))
+        return sb.toString()
+    }
+
+    /** Times for whole-video review: first frame, 3 evenly spaced cut boundaries (before and after), last frame. */
+    fun reviewTimes(): List<Double> {
+        val d = duration(); if (d <= 0) return listOf(0.0)
+        val st = ArrayList<Double>(); val a = tracks()
+        for (i in 0 until a.length()) { val tr = a.getJSONObject(i); val cs = tr.getJSONArray("clips"); for (j in 0 until cs.length()) { val c = cs.getJSONObject(j); val k = clipKind(tr, c); if ((k == "image" || k == "video") && c.optDouble("layer", 0.0) > -5) st.add(c.optDouble("start", 0.0)) } }
+        val u = st.filter { it > 0.5 && it < d - 0.5 }.distinct().sorted()
+        val out = ArrayList<Double>(); out.add(Math.min(0.3, d / 2))
+        if (u.isNotEmpty()) { val n = Math.min(3, u.size); for (q in 0 until n) { val b = u[((q + 0.5) * u.size / n).toInt().coerceIn(0, u.size - 1)]; out.add(Math.max(0.0, b - 0.3)); out.add(Math.min(d - 0.05, b + 0.3)) } }
+        out.add(Math.max(0.0, d - 0.3))
+        return out.sorted().distinct()
+    }
+
     /** Programmatic text contrast: composites the image clips behind each text clip into a tiny bitmap and compares the WCAG ratio with the text colour. Video clips are not sampled. */
     private fun contrastLint(w: MutableList<String>) {
         val cw = 96; val chh = Math.max(16, (96.0 * height / width).toInt())
