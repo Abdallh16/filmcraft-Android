@@ -65,7 +65,7 @@ class Prefs(ctx: Context) {
         set(v) { p.edit().putInt("out_ov", v).apply() }
     /** Thinking: "" or auto = provider default, off, low, high. */
     var effort: String
-        get() = p.getString("effort", "low") ?: "low"
+        get() = p.getString("effort", "smart") ?: "smart"
         set(v) { p.edit().putString("effort", v.trim().lowercase()).apply() }
     fun learned(model: String): ModelLimits.L? {
         val v = p.getString("lim_$model", null) ?: return null
@@ -76,8 +76,8 @@ class Prefs(ctx: Context) {
         val old = learned(model)
         p.edit().putString("lim_$model", "${if (ctx > 0) ctx else old?.ctx ?: 0},${if (out > 0) out else old?.out ?: 0}").apply()
     }
-    fun thinkIdx(model: String, mode: String) = p.getInt("tv_${model}_$mode", 0)
-    fun setThinkIdx(model: String, mode: String, v: Int) { p.edit().putInt("tv_${model}_$mode", v).apply() }
+    fun thinkIdx(model: String, mode: String) = p.getInt("tv2_${model}_$mode", 0)
+    fun setThinkIdx(model: String, mode: String, v: Int) { p.edit().putInt("tv2_${model}_$mode", v).apply() }
     /** Human readable: the values in use and where each came from. Never shows 0. */
     fun limitsInfo(model: String): String {
         val l = limits(model); val lr = learned(model); val kn = ModelLimits.known(model)
