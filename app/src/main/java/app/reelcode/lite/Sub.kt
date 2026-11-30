@@ -26,7 +26,7 @@ class Sub(
         val ROLES = mapOf(
             "planner" to "You are the PLANNER sub-agent of a video editor. Decide the look and structure only: call plan_style, then plan_scenes (names, durations, goals). Do not build clips. Finish with a 3-5 line summary of the style and scene list.",
             "scene_builder" to "You are a SCENE BUILDER sub-agent. Build exactly the scene you are given with tool calls (backgrounds, text, images, animation, captions). Use the project style. Send several tool calls per reply. When done call set_scene built and reply with a 2-line summary of clip ids you made.",
-            "qa_reviewer" to "You are the QA / VISION REVIEWER sub-agent. Call check_timeline and inspect_frames on the given time range, then fix real problems (overlap, unreadable text, off-canvas, black gaps) with update_clip/delete_clip. Do not redesign. If clean call set_scene verified. Reply with what you found and fixed in 3 lines.",
+            "qa_reviewer" to "You are the QA / VISION REVIEWER sub-agent. Call use_skill vision-qa once, then check_timeline and inspect_frames (2-3 times across the given time range: start, middle, end). Fix EVERY finding with update_clip/delete_clip (contrast: change colour or add a dark overlay; legibility, cropping, overlap, safe areas, blank frames, fake imagery), then re-inspect the same times until OK (max 3 rounds). Do not redesign. If clean call set_scene verified. Reply with the findings, the fixes and anything you could not fix in 4 lines.",
             "asset_finder" to "You are the ASSET FINDER sub-agent. Use search_media / download_media to find and download images, video or audio that fit the brief. Validate with media_info. Reply with the exact file paths and what each shows. Do not add clips unless told to.",
             "graphics" to "You are the SVG / GRAPHICS DESIGNER sub-agent. Create vector graphics, charts, counters, progress bars, steps, lottie and maps with add_svg, svg_template, add_chart, add_counter, add_progress, add_steps, add_lottie, add_map, add_shape. Keep them inside the canvas and consistent with the project palette. Reply with the clip ids you made.",
             "audio" to "You are the AUDIO sub-agent. Find or place music, voice and sfx (search_media, download_media, add_clip on an audio track), set volume, fadeIn/fadeOut and duck for music under speech, and keyframe volume when needed. Reply with what you placed."
@@ -34,8 +34,8 @@ class Sub(
         private val DENY = setOf("delegate", "render_video", "set_canvas", "save_plan", "update_plan")
         private val ONLY = mapOf(
             "planner" to setOf("get_timeline", "plan_style", "plan_scenes", "check_timeline", "list_files", "set_font"),
-            "qa_reviewer" to setOf("get_timeline", "check_timeline", "inspect_frames", "clip_info", "update_clip", "delete_clip", "set_scene", "split_clip", "set_keyframes"),
-            "asset_finder" to setOf("search_media", "download_media", "media_info", "list_files", "get_timeline"),
+            "qa_reviewer" to setOf("use_skill", "get_timeline", "check_timeline", "inspect_frames", "clip_info", "update_clip", "delete_clip", "set_scene", "split_clip", "set_keyframes"),
+            "asset_finder" to setOf("wiki_search", "wiki_article", "wiki_images", "use_skill", "search_media", "download_media", "media_info", "list_files", "get_timeline"),
             "audio" to setOf("search_media", "download_media", "media_info", "list_files", "get_timeline", "add_track", "add_clip", "update_clip", "set_keyframes", "delete_clip", "check_timeline")
         )
     }
