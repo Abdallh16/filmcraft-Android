@@ -468,7 +468,7 @@ QUALITY GATES: check_timeline must show no BLOCKING issue before render_video. A
                 .put("x", n("center x as fraction of canvas width, default 0.5")).put("y", n("center y as fraction of canvas height, default 0.5"))
                 .put("w", n("width fraction: text wrap width (default 0.9) or media box (default 1)")).put("h", n("media box height fraction, default 1"))
                 .put("scale", n("extra scale, default 1")).put("fit", s("cover (default) or contain"))
-                .put("anim", s("none|fade|zoom|slide-up|slide-left|pop|typewriter|typewriter-rtl|reveal-up|bounce|shake|pulse|float|spin-in")).put("size", n("text size in canvas pixels"))
+                .put("anim", s("none|fade|zoom|slide-up|slide-left|pop|typewriter|typewriter-rtl|reveal-up|bounce|shake|pulse|float|spin-in|paper-slide|paper-slide-right|paper-drop|stamp|paper-reveal|wiggle")).put("size", n("text size in canvas pixels"))
                 .put("color", s("text color #rrggbb")).put("bg", s("text background #aarrggbb")).put("weight", s("bold or normal")).put("font", s("font name, see set_font; overrides the project font"))
                 .put("volume", n("video/audio 0-2")).put("speed", n("video/audio speed 0.25-4"))
                 .put("kbz0", n("IMAGE ken-burns zoom start")).put("kbz1", n("IMAGE ken-burns zoom end"))
@@ -520,6 +520,8 @@ QUALITY GATES: check_timeline must show no BLOCKING issue before render_video. A
         a.put(fn("merge_scenes", "Scene pipeline final step: requires every scene verified; marks them merged, checks scenes are contiguous and the timeline duration matches, and runs check_timeline.", JSONObject(), emptyList()))
         a.put(fn("set_font", "Set the project font for all text (Arabic: Tajawal, Almarai, Amiri, IBM Plex Sans Arabic, Cairo, El Messiri; Latin: Bebas Neue, Anton, Oswald, Montserrat, Poppins, Playfair Display, Pacifico, Lobster, Caveat, Dancing Script). New texts use it automatically; individual clips can override with the font field. Use an Arabic-capable font for Arabic text.", JSONObject().put("name", s("font name")).put("apply_existing", JSONObject().put("type", "boolean").put("description", "default true")), listOf("name")))
         a.put(fn("ripple_delete", "Delete a clip and close the gap: later clips on the same track move left.", JSONObject().put("id", s("clip id")), listOf("id")))
+        a.put(fn("replace_clip", "Swap the media of an existing image/video/audio clip while keeping its position, size, timing, effects and animation. Give src (project path such as assets/x.jpg or a fetched file) OR element (name from the element library, images only). The new file must be the same type.", JSONObject().put("id", s("clip id")).put("src", s("project path of the new media")).put("element", s("library element name instead of src")), listOf("id")))
+        a.put(fn("add_code", "Convert CODE into an element. code = SVG or HTML+CSS (offscreen browser, transparent background). animated=true steps CSS animations/transitions/Web Animations into frames (max 60 frames, 540px side, fps 4-12, seconds up to 8); JavaScript-driven animation and Lottie are NOT stepped. gif = project path of an animated GIF to turn into frames instead. Then positions like add_clip (start, dur, x, y, w fraction, anim, layer). Prefer a static still unless motion is asked.", JSONObject().put("code", s("svg or html/css")).put("animated", JSONObject().put("type", "boolean")).put("seconds", n("animation length")).put("fps", n("4-12")).put("gif", s("project path to a .gif")).put("width", n("pixels")).put("height", n("pixels")).put("start", n("s")).put("dur", n("s")).put("x", n("0-1")).put("y", n("0-1")).put("w", n("width fraction of canvas")).put("anim", s("see add_clip")).put("layer", n("-9..9")), emptyList()))
         a.put(fn("duplicate_clip", "Copy a clip with all settings; start defaults to right after the original.", JSONObject().put("id", s("clip id")).put("start", n("optional start seconds")), listOf("id")))
         a.put(fn("set_keyframes", "Animate one property over time. prop: x, y (center fraction), scale, rot (deg), opacity. keys: [{t: seconds from clip START, v, e: linear|in|out|inout|hold|back|bounce|elastic|expo|cubic-in|cubic-out|bezier:x1,y1,x2,y2 (CSS cubic-bezier numbers)}]. Replaces that prop's keys; empty list clears. Example slide in: prop x, keys [{t:0,v:-0.2},{t:0.6,v:0.5,e:out}].",
             JSONObject().put("clip", s("clip id")).put("prop", s("x|y|scale|rot|opacity")).put("keys", arr("[{t,v,e}]")), listOf("clip", "prop", "keys")))
@@ -580,7 +582,7 @@ RULES
 - Free media: search_media. Respect licences: when a result says attribution required, mention the credit in your final reply (credits are saved in assets/credits.txt). Do not export unless asked (render_video).
 
 EFFECTS REFERENCE (fields for add_clip/update_clip)
-anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, reveal-up, bounce, shake, pulse, float, spin-in. trans (entrance transition): fade, slide-left/right/up/down, zoom-in, zoom-out, wipe-right/left/down/up, circle; transDur. filter: bw, warm, cool, vivid, fade, cinema, sepia; bright -1..1, contrast 0..2, sat 0..2. rot, opacity, layer. Video: speed 0.25-4, in, volume 0-2. Image motion: kbz0, kbz1, kbx0, kbx1, kby0, kby1. Text: size, color, bg, stroke, strokeColor, align, weight, w. Audio: role music|voice|sfx, volume, fadeIn, fadeOut, duck (music level under speech). Keyframes: set_keyframes(prop x|y|scale|rot|opacity|volume|blur|bright|contrast|sat|cropL|cropR|cropT|cropB|speed). Export mixes all audio clips and video soundtracks."""
+anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, reveal-up, bounce, shake, pulse, float, spin-in, paper-slide, paper-slide-right, paper-drop, stamp, paper-reveal, wiggle (documentary paper motion: enters then keeps a tiny wiggle). trans (entrance transition): fade, slide-left/right/up/down, zoom-in, zoom-out, wipe-right/left/down/up, circle; transDur. filter: bw, warm, cool, vivid, fade, cinema, sepia; bright -1..1, contrast 0..2, sat 0..2. rot, opacity, layer. Video: speed 0.25-4, in, volume 0-2. Image motion: kbz0, kbz1, kbx0, kbx1, kby0, kby1. Text: size, color, bg, stroke, strokeColor, align, weight, w. Audio: role music|voice|sfx, volume, fadeIn, fadeOut, duck (music level under speech). Keyframes: set_keyframes(prop x|y|scale|rot|opacity|volume|blur|bright|contrast|sat|cropL|cropR|cropT|cropB|speed). Export mixes all audio clips and video soundtracks."""
 
     private fun compact(json: String): String {
         return try {
@@ -736,6 +738,26 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         return Pair(def, 1.0)
     }
 
+    /** HTML/CSS/SVG/GIF to an image or frame-sequence clip. */
+    fun placeCode(a: JSONObject): String {
+        val (cw, ch) = canvas()
+        val gif = a.optString("gif")
+        val wf = if (a.has("w")) a.optDouble("w") else 0.5
+        val wpx = a.optInt("width", Math.max(16, (wf * cw).toInt())); val hpx = a.optInt("height", if (a.has("h")) (a.optDouble("h") * ch).toInt() else wpx)
+        val o = if (gif.isNotEmpty()) CodeArt.gifToFrames(project, gif)
+                else CodeArt.convert(project, a.optString("code"), wpx, hpx, a.optBoolean("animated", false), a.optDouble("seconds", 2.0), a.optInt("fps", 10))
+        if (!o.ok) return o.message
+        val w = wf; val h = w * cw / ch * o.h / Math.max(1, o.w)
+        val c = JSONObject().put("track", "image").put("fit", "contain").put("dup_ok", true).put("srcW", o.w).put("srcH", o.h).put("w", w).put("h", h)
+            .put("start", a.optDouble("start", 0.0)).put("x", a.optDouble("x", 0.5)).put("y", a.optDouble("y", 0.5)).put("anim", a.optString("anim", "none"))
+        if (o.still) c.put("src", o.dirRel + "/f0001.png").put("dur", a.optDouble("dur", 3.0))
+        else c.put("kind", "seq").put("src", o.dirRel + "/f0001.png").put("pattern", o.dirRel + "/f%04d.png").put("frames", o.frames).put("fps", o.fps).put("loop", a.optBoolean("loop", true)).put("dur", a.optDouble("dur", Math.max(2.0, o.frames / Math.max(1.0, o.fps))))
+        for (k in listOf("layer", "opacity", "rot", "trans")) if (a.has(k)) c.put(k, a.get(k))
+        // still SVG keeps its own aspect
+        if (o.still) { c.put("h", o.h.toDouble() / ch).put("w", o.w.toDouble() / cw) }
+        return "ok: code placed (" + (if (o.still) "image ${o.w}x${o.h}" else "${o.frames} frames @${"%.1f".format(java.util.Locale.US, o.fps)}fps, ${o.w}x${o.h}") + "). " + runTool("add_clip", c)
+    }
+
     private fun pass(from: JSONObject, to: JSONObject, vararg keys: String) { for (k in keys) if (from.has(k) && !from.isNull(k)) to.put(k, from.get(k)) }
 
     private fun placeSvg(svgText: String, nm: String, a: JSONObject, defW: Double, defH: Double): String {
@@ -842,6 +864,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
     }
 
     private fun runTool(name: String, args: JSONObject): String {
+        try { TextFix.args(args) } catch (_: Throwable) {}
         if ((name.startsWith("add_") || name in BUILD_TOOLS || name == "svg_template") && scriptPending()) return "error: the script is waiting for the user's approval. Do not build. End your turn with a short message asking him to approve or request changes."
         if ((name.startsWith("add_") || name in BUILD_TOOLS || name == "svg_template") && name != "add_credits" && mediaPending()) return "error: the photos are waiting for the user's approval. Do not build. End your turn with a short message asking him to pick the photos in the app."
         if (name == "review_video") reviewedTurn = turnSeq
@@ -950,6 +973,16 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     placeSvg(templateSvg(nm, pw, ph, col(args.optString("color"), "#2563EB").first, col(args.optString("color2"), "#FFFFFF").first, args.optDouble("strokeW", 6.0)), nm, a2, wf, hf)
                 }
                 "add_element" -> gen.addElement(args)
+                "add_code" -> placeCode(args)
+                "replace_clip" -> {
+                    val el = args.optString("element")
+                    if (el.isNotEmpty()) {
+                        val r = gen.addElement(JSONObject().put("name", el))
+                        val nid = Regex("clip (c\\w+)").find(r)?.groupValues?.get(1)
+                        val np = nid?.let { Session.tl.findClip(it) }
+                        if (np == null) r else { val s2 = np.second.optString("src"); Session.tl.tool("delete_clip", JSONObject().put("id", nid)); Session.tl.tool("replace_clip", JSONObject().put("id", args.optString("id")).put("src", s2)) }
+                    } else Session.tl.tool("replace_clip", args)
+                }
                 "add_sound" -> gen.addSound(args)
                 "register_file" -> { val f = project.resolve(args.optString("path")); if (f == null) "error: bad path" else Registry.registerFile(args.optString("kind"), args.optString("name"), f) }
                 "install_pack_url" -> { host.say("\uD83D\uDCE6 downloading pack..."); Registry.installUrl(args.optString("url")) }
