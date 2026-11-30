@@ -23,7 +23,7 @@ class PreviewOverlay(ctx: Context, private val tl: Timeline,
     private val d = resources.displayMetrics.density
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val txt = Paint(Paint.ANTI_ALIAS_FLAG)
-    private enum class M { NONE, MOVE, HANDLE, PINCH }
+    private enum class M { NONE, MOVE, HANDLE, PINCH, SIDE, CORNER }
     private var mode = M.NONE
     private var downX = 0f; private var downY = 0f
     private var moved = false
@@ -32,6 +32,33 @@ class PreviewOverlay(ctx: Context, private val tl: Timeline,
     private var pD0 = 1f; private var pA0 = 0f
     private var clip: JSONObject? = null
     private var guideX = false; private var guideY = false
+    private val gxs = ArrayList<Double>(); private val gys = ArrayList<Double>()   // guide lines in canvas pixels
+    private var side = 0                      // 0 left, 1 right, 2 top, 3 bottom
+    private var oW = 1.0; private var oH = 1.0; private var oWrap = 0.9
+    private var dX = 0.0; private var dY = 0.0 // pointer-down in canvas px
+
+    /** Edge/centre snap targets: canvas edges and centre plus the other visible clips' edges and centres. */
+    private fun targets(self: JSONObject, vertical: Boolean): List<Double> {
+        val W = tl.width.toDouble(); val H = tl.height.toDouble(); val t = time()
+        val out = ArrayList<Double>()
+        if (vertical) { out.add(0.0); out.add(W / 2); out.add(W) } else { out.add(0.0); out.add(H / 2); out.add(H) }
+        val tr = tl.tracks()
+        for (i in 0 until tr.length()) { val track = tr.getJSONObject(i); val cs = track.getJSONArray("clips")
+            for (j in 0 until cs.length()) { val c = cs.getJSONObject(j); if (c === self || c.optString("id") == self.optString("id")) continue
+                val s0 = c.optDouble("start", 0.0); if (t < s0 || t > s0 + c.optDouble("dur", 0.0) || c.optBoolean("hidden", false)) continue
+                val b = boxOf(track, c, t) ?: continue
+                val r = Math.toRadians(b.rot); val ex = Math.abs(b.hw * Math.cos(r)) + Math.abs(b.hh * Math.sin(r)); val ey = Math.abs(b.hw * Math.sin(r)) + Math.abs(b.hh * Math.cos(r))
+                if (b.hw >= W * 0.49 && b.hh >= H * 0.49) continue   // full-screen backgrounds are not useful targets
+                if (vertical) { out.add(b.cx); out.add(b.cx - ex); out.add(b.cx + ex) } else { out.add(b.cy); out.add(b.cy - ey); out.add(b.cy + ey) } } }
+        return out
+    }
+    /** Returns the snapped centre and records guide lines; the caller passes the RAW position so dragging past the threshold releases. */
+    private fun snapAxis(raw: Double, half: Double, tg: List<Double>, thr: Double, guides: ArrayList<Double>): Double {
+        var best = raw; var bd = thr + 1; var gl = 0.0
+        for (x in tg) for (off in doubleArrayOf(0.0, -half, half)) { val dd = Math.abs(raw + off - x); if (dd < bd && dd <= thr) { bd = dd; best = x - off; gl = x } }
+        if (bd <= thr) guides.add(gl)
+        return best
+    }
 
     private fun num(c: JSONObject, k: String, def: Double) = if (c.has(k) && !c.isNull(k)) c.optDouble(k, def) else def
     private fun prop(c: JSONObject, k: String, def: Double, u: Double) = kfValue(c, k, u) ?: num(c, k, def)
@@ -103,10 +130,10 @@ class PreviewOverlay(ctx: Context, private val tl: Timeline,
         if (t < s || t > s + cl.optDouble("dur", 0.0)) return
         val b = boxOf(p.first, cl, t) ?: return
         val k = scaleF().toFloat()
-        if (guideX || guideY) {
+        if (gxs.isNotEmpty() || gys.isNotEmpty()) {
             paint.style = Paint.Style.STROKE; paint.strokeWidth = 1f * d; paint.color = 0xFFFDE047.toInt()
-            if (guideX) c.drawLine(width / 2f, 0f, width / 2f, height.toFloat(), paint)
-            if (guideY) c.drawLine(0f, height / 2f, width.toFloat(), height / 2f, paint)
+            for (gx in gxs) c.drawLine((gx * k).toFloat(), 0f, (gx * k).toFloat(), height.toFloat(), paint)
+            for (gy in gys) c.drawLine(0f, (gy * k).toFloat(), width.toFloat(), (gy * k).toFloat(), paint)
         }
         c.save()
         c.translate((b.cx * k).toFloat(), (b.cy * k).toFloat())
@@ -117,7 +144,16 @@ class PreviewOverlay(ctx: Context, private val tl: Timeline,
         paint.style = Paint.Style.FILL
         for (px in listOf(r.left, r.right)) for (py in listOf(r.top, r.bottom)) {
             if (px == r.right && py == r.bottom) continue
-            c.drawCircle(px, py, 4f * d, paint)
+            c.drawCircle(px, py, 6f * d, paint)   // corner handles: proportional resize
+        }
+        paint.color = 0xFFFFFFFF.toInt()
+        val isText = clipKind(p.first, cl) == "text"
+        val mx = (r.left + r.right) / 2; val my = (r.top + r.bottom) / 2
+        c.drawRoundRect(RectF(r.left - 3f * d, my - 9f * d, r.left + 3f * d, my + 9f * d), 3f * d, 3f * d, paint)
+        c.drawRoundRect(RectF(r.right - 3f * d, my - 9f * d, r.right + 3f * d, my + 9f * d), 3f * d, 3f * d, paint)
+        if (!isText) {
+            c.drawRoundRect(RectF(mx - 9f * d, r.top - 3f * d, mx + 9f * d, r.top + 3f * d), 3f * d, 3f * d, paint)
+            c.drawRoundRect(RectF(mx - 9f * d, r.bottom - 3f * d, mx + 9f * d, r.bottom + 3f * d), 3f * d, 3f * d, paint)
         }
         // scale and rotate handle at the bottom-right corner
         paint.color = 0xFF3B82F6.toInt()
@@ -150,7 +186,7 @@ class PreviewOverlay(ctx: Context, private val tl: Timeline,
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 parent?.requestDisallowInterceptTouchEvent(true)
-                downX = e.x; downY = e.y; moved = false; snapDone = false; guideX = false; guideY = false
+                downX = e.x; downY = e.y; moved = false; snapDone = false; guideX = false; guideY = false; gxs.clear(); gys.clear()
                 val cur = selClipObj()
                 if (cur != null) {
                     val tr = trackOf(cur.optString("id"))
@@ -167,6 +203,29 @@ class PreviewOverlay(ctx: Context, private val tl: Timeline,
                             pD0 = Math.hypot(e.x - b.cx * k, e.y - b.cy * k).toFloat().coerceAtLeast(10f)
                             pA0 = Math.toDegrees(Math.atan2(e.y - b.cy * k, e.x - b.cx * k)).toFloat()
                             return true
+                        }
+                        // corners (proportional) and sides (stretch), in the clip's rotated frame
+                        val rr = Math.toRadians(b.rot); val cs = Math.cos(rr); val sn = Math.sin(rr)
+                        fun toView(lx: Double, ly: Double) = Pair(b.cx * k + lx * cs - ly * sn, b.cy * k + lx * sn + ly * cs)
+                        val hwK = b.hw * k; val hhK = b.hh * k
+                        val isText = clipKind(tr!!, cur) == "text"
+                        val u = t - cur.optDouble("start", 0.0)
+                        for ((sx, sy) in listOf(Pair(-1, -1), Pair(1, -1), Pair(-1, 1))) {
+                            val (px, py) = toView(sx * hwK, sy * hhK)
+                            if (Math.hypot(e.x - px, e.y - py) < 22 * d) {
+                                clip = cur; mode = M.CORNER; oS = prop(cur, "scale", 1.0, u)
+                                pD0 = Math.hypot(px - b.cx * k, py - b.cy * k).toFloat().coerceAtLeast(10f); return true
+                            }
+                        }
+                        val sides = listOf(Triple(0, -hwK, 0.0), Triple(1, hwK, 0.0), Triple(2, 0.0, -hhK), Triple(3, 0.0, hhK))
+                        for ((si, lx, ly) in sides) {
+                            if (isText && si >= 2) continue
+                            val (px, py) = toView(lx, ly)
+                            if (Math.hypot(e.x - px, e.y - py) < 22 * d) {
+                                clip = cur; mode = M.SIDE; side = si; dX = e.x / k.toDouble(); dY = e.y / k.toDouble()
+                                oX = prop(cur, "x", 0.5, u); oY = prop(cur, "y", 0.5, u); oS = prop(cur, "scale", 1.0, u)
+                                oW = num(cur, "w", 1.0); oH = num(cur, "h", 1.0); oWrap = num(cur, "w", 0.9); return true
+                            }
                         }
                     }
                 }
@@ -197,8 +256,14 @@ class PreviewOverlay(ctx: Context, private val tl: Timeline,
                     M.MOVE -> if (moved && !c.optBoolean("locked", false)) {
                         begin()
                         var nx = oX + (e.x - downX) / k / W; var ny = oY + (e.y - downY) / k / H
-                        guideX = Math.abs(nx - 0.5) < 0.015; guideY = Math.abs(ny - 0.5) < 0.015
-                        if (guideX) nx = 0.5; if (guideY) ny = 0.5
+                        gxs.clear(); gys.clear()
+                        val tr0 = trackOf(c.optString("id")); val bb = if (tr0 != null) boxOf(tr0, c, t) else null
+                        if (bb != null) {
+                            val rr = Math.toRadians(bb.rot); val ex = Math.abs(bb.hw * Math.cos(rr)) + Math.abs(bb.hh * Math.sin(rr)); val ey = Math.abs(bb.hw * Math.sin(rr)) + Math.abs(bb.hh * Math.cos(rr))
+                            val thr = 8 * d / k
+                            nx = snapAxis(nx * W, ex, targets(c, true), thr, gxs) / W
+                            ny = snapAxis(ny * H, ey, targets(c, false), thr, gys) / H
+                        }
                         setProp(c, "x", nx, u); setProp(c, "y", ny, u); onLive()
                     }
                     M.HANDLE -> if (!c.optBoolean("locked", false)) {
@@ -211,6 +276,29 @@ class PreviewOverlay(ctx: Context, private val tl: Timeline,
                             var nr = oR + (ang - pA0); if (Math.abs(nr % 90) < 2.5) nr = Math.round(nr / 90.0) * 90.0
                             setProp(c, "rot", nr, u); onLive()
                         }
+                    }
+                    M.CORNER -> if (!c.optBoolean("locked", false)) {
+                        begin()
+                        val tr = trackOf(c.optString("id")); val b = if (tr != null) boxOf(tr, c, t) else null
+                        if (b != null) { val dist = Math.hypot(e.x - b.cx * k, e.y - b.cy * k); setProp(c, "scale", (oS * dist / pD0).coerceIn(0.05, 20.0), u); onLive() }
+                    }
+                    M.SIDE -> if (!c.optBoolean("locked", false)) {
+                        begin()
+                        val tr = trackOf(c.optString("id")); val isText = tr != null && clipKind(tr, c) == "text"
+                        val dx = e.x / k - dX; val dy = e.y / k - dY
+                        val rr = Math.toRadians(prop(c, "rot", 0.0, u)); val cs = Math.cos(rr); val sn = Math.sin(rr)
+                        val lx = dx * cs + dy * sn; val ly = -dx * sn + dy * cs      // drag in the clip's own axes
+                        val horiz = side < 2
+                        val dl = if (horiz) (if (side == 1) lx else -lx) else (if (side == 3) ly else -ly)   // growth of the dragged edge
+                        val base = if (horiz) (if (isText) oWrap * W else oW * W) * oS else oH * H * oS
+                        val grow = Math.max(0.05 * (if (horiz) W else H) * oS - base, dl)
+                        val key = if (horiz) "w" else "h"
+                        val nv = ((base + grow) / (oS * (if (horiz) W else H)))
+                        c.put(key, Math.max(0.05, Math.round(nv * 1000) / 1000.0))
+                        val shift = grow / 2 * (if (side == 1 || side == 3) 1 else -1)
+                        val ax = if (horiz) cs else -sn; val ay = if (horiz) sn else cs
+                        setProp(c, "x", oX + shift * ax / W, u); setProp(c, "y", oY + shift * ay / H, u)
+                        onLive()
                     }
                     M.PINCH -> if (e.pointerCount >= 2 && !c.optBoolean("locked", false)) {
                         val dist = Math.hypot((e.getX(0) - e.getX(1)).toDouble(), (e.getY(0) - e.getY(1)).toDouble())
@@ -225,7 +313,7 @@ class PreviewOverlay(ctx: Context, private val tl: Timeline,
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (mode == M.NONE && !moved && e.actionMasked == MotionEvent.ACTION_UP) onPick(null)
                 val changed = snapDone
-                mode = M.NONE; clip = null; guideX = false; guideY = false
+                mode = M.NONE; clip = null; guideX = false; guideY = false; gxs.clear(); gys.clear()
                 if (changed) onCommit()
                 invalidate()
             }
