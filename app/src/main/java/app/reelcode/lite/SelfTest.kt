@@ -30,6 +30,15 @@ object SelfTest {
             proj = Project(app, "_selftest")
             proj.dir.deleteRecursively(); proj.dir.mkdirs(); File(proj.dir.parentFile, "timeline.json").delete()
             tl = Timeline(proj); tl.setCanvas(W, H, 30)
+            try {
+                chk(TextFix.fix("a\\nb") == "a\nb" && !TextFix.hasArtifact(TextFix.fix("x\\ny")), "text fix: literal backslash-n becomes a real line break")
+            } catch (e: Throwable) { chk(false, "text fix threw ${e.message}") }
+            try {
+                val o = CodeArt.convert(proj, "<div style='width:80px;height:80px;background:#f00'></div>", 96, 96, false, 1.0, 10)
+                val bm = if (o.ok) android.graphics.BitmapFactory.decodeFile(File(proj.dir, o.dirRel + "/f0001.png").absolutePath) else null
+                val px = bm?.getPixel(30, 30) ?: 0
+                chk(o.ok && bm != null && (px ushr 24) > 200, "HTML/CSS to PNG: " + (if (o.ok) "rendered" else o.message))
+            } catch (e: Throwable) { chk(false, "HTML to PNG threw ${e.message}") }
             // assets
             val voice = DoubleArray((DUR * SfxSynth.SR).toInt()) { i -> val t = i.toDouble() / SfxSynth.SR; sin(2 * PI * 180 * t) * 0.6 * (if ((t * 2.2).toInt() % 3 == 2) 0.0 else 1.0) }
             SfxSynth.writeSamples(voice, File(proj.dir, "assets/voice.wav"))
