@@ -20,6 +20,7 @@ object Http {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 30000
         c.readTimeout = readMs
+        c.setRequestProperty("Connection", "close")
         if (key.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer $key")
         c.setRequestProperty("Accept", "application/json")
         if (body != null) {
@@ -37,10 +38,11 @@ object Http {
 
     /** Streaming chat completion (SSE). Falls back to plain JSON if the server ignores stream. Returns the assembled message.
      *  Hard wall-clock limit (totalMs) enforced by a watchdog that closes the connection, so a stalled or never-ending stream cannot hang the turn. */
-    fun streamChat(url: String, key: String, body: String, totalMs: Long, progress: (String) -> Unit): JSONObject {
+    fun streamChat(url: String, key: String, body: String, totalMs: Long, idleMs: Int, progress: (String) -> Unit): JSONObject {
         val c = URL(url).openConnection() as HttpURLConnection
         c.connectTimeout = 30000
-        c.readTimeout = 90000
+        c.readTimeout = idleMs
+        c.setRequestProperty("Connection", "close")
         if (key.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer $key")
         c.setRequestProperty("Accept", "text/event-stream")
         c.setRequestProperty("Content-Type", "application/json")
@@ -599,26 +601,14 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
     }
 
     private var curMax = 0
-    private fun body(model: String, msgs: JSONArray, maxTok: Int, variant: JSONObject?): String {
+    private fun body(model: String, msgs: JSONArray, maxTok: Int, variant: JSONObject?, temp: Double = 0.4): String {
         val b = JSONObject().put("model", model).put("messages", msgs)
-            .put("tools", tools()).put("tool_choice", "auto").put("temperature", 0.4).put("max_tokens", maxTok).put("stream", true)
+            .put("tools", tools()).put("tool_choice", "auto").put("temperature", temp).put("max_tokens", maxTok).put("stream", true)
         if (variant != null) { val k = variant.keys(); while (k.hasNext()) { val n = k.next(); b.put(n, variant.get(n)) } }
         return b.toString()
     }
 
-    /** What each provider family accepts to control thinking, in the order we try. The first one the provider accepts is remembered per model. */
-    private fun thinkVariants(model: String, mode: String): List<JSONObject> {
-        val m = model.lowercase()
-        fun ef(v: String) = JSONObject().put("reasoning_effort", v)
-        fun kw(k: String, v: Boolean) = JSONObject().put("chat_template_kwargs", JSONObject().put(k, v))
-        return when (mode) {
-            "off" -> if (m.contains("gpt-oss")) listOf(ef("low")) else listOf(ef("none"), kw("thinking", false), kw("enable_thinking", false))
-            "low" -> listOf(ef("low"), ef("medium"))
-            "high" -> listOf(ef("high"))
-            else -> emptyList()
-        }
-    }
-
+    @Volatile private var curLevel = "low"
     @Volatile var lastBeat = System.currentTimeMillis()
     private fun beat() { lastBeat = System.currentTimeMillis() }
     private var thinkOverride = ""
@@ -655,26 +645,31 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         msgs.put(JSONObject().put("role", "system").put("content", sysFixed + (if (memo.isEmpty()) "" else "\n\n$memo")))
         for (m in list) msgs.put(m)
         var maxTok = if (curMax > 0) Math.min(curMax, lim.out) else lim.out
-        val mode = if (thinkOverride.isNotEmpty()) thinkOverride else prefs.effort.ifEmpty { "auto" }
-        val variants = thinkVariants(prefs.model, mode)
-        var vi = prefs.thinkIdx(prefs.model, mode).coerceIn(0, variants.size)
+        val chosen = if (thinkOverride.isNotEmpty()) thinkOverride else Think.norm(prefs.effort)
+        val mode = if (chosen == "smart") Think.smart(plan() != null, pendingScenes().size) else chosen
+        curLevel = mode
+        val tp = Think.plan(prefs.model, mode, maxTok)
+        val variants = tp.variants
+        var vi = prefs.thinkIdx(prefs.model, mode).coerceIn(0, variants.size - 1)
         var tries = 0
         while (true) {
             val variant = variants.getOrNull(vi)
             try {
                 DebugLog.log("request max_tokens=$maxTok ctx=${lim.ctx} budgetChars=$budget history=${list.size}/${history.size} thinking=$mode variant=${variant ?: "none"}")
-                val r = throttled(body(prefs.model, msgs, maxTok, variant))
+                host.progress("\uD83E\uDDE0 thinking level: $mode" + (if (chosen == "smart") " (smart)" else ""))
+                val r = throttled(body(prefs.model, msgs, maxTok, variant, tp.temp), tp.idleMs, tp.totalMs)
                 curMax = maxTok
+                if (vi != prefs.thinkIdx(prefs.model, mode)) prefs.setThinkIdx(prefs.model, mode, vi)
+                DebugLog.log("thinking level=$mode got reasoning=${r.optString("_reasoning", "").length} chars, variant=$vi")
                 return r
             } catch (e: HttpStatusException) {
                 if ((e.code != 400 && e.code != 422) || tries >= 8) throw e
                 tries++
                 val rm = ModelLimits.retryMax(e.body, maxTok)
                 val low = e.body.lowercase()
-                val thinkingWords = low.contains("reasoning") || low.contains("chat_template") || low.contains("thinking") || low.contains("extra") || low.contains("unknown") || low.contains("unrecognized") || low.contains("additional") || low.contains("not permitted") || low.contains("enum") || low.contains("one of")
-                if (variant != null && (rm == null || thinkingWords && !low.contains("max_tokens"))) {
+                val thinkingWords = low.contains("reasoning") || low.contains("chat_template") || low.contains("thinking") || low.contains("effort") || low.contains("budget") || low.contains("template_kwargs")
+                if (variant != null && vi < variants.size - 1 && thinkingWords && !low.contains("max_tokens")) {
                     vi++
-                    prefs.setThinkIdx(prefs.model, mode, vi)
                     host.progress("provider refused a thinking setting, trying another form")
                     DebugLog.log("thinking variant refused (${e.body.take(120)}), next=$vi")
                     continue
@@ -693,7 +688,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         }
     }
 
-    private fun throttled(body: String): JSONObject {
+    private fun throttled(body: String, idleMs: Int = 120000, totalMs: Long = 300_000L): JSONObject {
         var attempt = 0
         while (true) {
             synchronized(gate) {
@@ -702,7 +697,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                 lastCall = System.currentTimeMillis()
             }
             try {
-                return Http.streamChat(prefs.baseUrl + "/chat/completions", prefs.apiKey, body, 300_000L) { beat(); host.progress(it) }
+                return Http.streamChat(prefs.baseUrl + "/chat/completions", prefs.apiKey, body, totalMs, idleMs) { beat(); host.progress(it) }
             } catch (e: HttpStatusException) {
                 val retryable = e.code == 429 || e.code in 500..599 || e.code == 408
                 if (!retryable || attempt >= 5) throw e
@@ -711,10 +706,12 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                 var left = secs.toInt()
                 while (left > 0) { host.progress("\u23f3 ${e.code} rate limit, retry $attempt/5 in ${left}s"); Thread.sleep(1000); left-- }
             } catch (e: java.io.IOException) {
-                if (attempt >= 2) throw e
+                if (Think.isTimeout(e) || attempt >= 5) throw e
                 attempt++
-                host.progress("connection problem, retry $attempt/2")
-                Thread.sleep(2500)
+                val secs = Math.min(30, 2 shl (attempt - 1)) + (Math.random() * 2).toInt()
+                DebugLog.log("network failure ${e.javaClass.simpleName}: ${e.message} (attempt $attempt/5)")
+                var left = secs
+                while (left > 0) { host.progress("\uD83D\uDCF6 connection problem: ${Think.describe(e)}. Retry $attempt/5 in ${left}s"); Thread.sleep(1000); left-- }
             }
         }
     }
@@ -1195,8 +1192,12 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                 netFails++
                 DebugLog.log("model call failed ($netFails/4): ${e.javaClass.simpleName}: ${e.message}")
                 if (e is HttpStatusException && e.code in 400..499 && e.code != 429 && e.code != 408) throw e
-                if (netFails > 4) throw e
-                host.progress("\u21BB model call failed (${(e.message ?: "").take(60)}), continuing automatically ($netFails/4)")
+                if (netFails > 4) throw java.io.IOException(Think.describe(e) + " (after $netFails tries; thinking level was $curLevel)", e)
+                if (Think.isTimeout(e) && curLevel != "off") {
+                    val nl = Think.stepDown(curLevel)
+                    thinkOverride = nl
+                    host.progress("\u23F1 the model was silent too long at '$curLevel', retrying at '$nl'")
+                } else host.progress("\u21BB model call failed (${Think.describe(e).take(80)}), continuing automatically ($netFails/4)")
                 var w = 6; while (w > 0) { if (turnGen != myGen) throw CancelledException(); Thread.sleep(1000); w-- }
                 continue
             }
@@ -1211,7 +1212,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                 val why = (if (content.isBlank()) "reasoning only or empty" else "cut off by the token limit") + " (finish=$finish, reasoning ${m.optString("_reasoning", "").length} chars)"
                 DebugLog.log("no usable reply: $why")
                 nudges++
-                if (nudges >= 2 && prefs.effort != "off") { thinkOverride = "off"; host.progress("thinking switched off for this turn") }
+                if (nudges >= 1 && curLevel != "off") { thinkOverride = Think.stepDown(curLevel); host.progress("thinking lowered to ${thinkOverride} for this turn") }
                 if (nudges <= 6) {
                     host.progress("\u21BB the model only thought or was cut off, telling it to act ($nudges/6)")
                     nudge("Your last reply had no tool calls (" + (if (content.isBlank()) "only thinking" else "it was cut off") + "). Stop planning. Think in at most 5 lines, then act now with tool calls: " +
