@@ -34,6 +34,7 @@ object Registry {
     @Synchronized fun packs(): List<Pair<File, JSONObject>> {
         val d = dir()
         try { val sd = File(d, "starter").apply { mkdirs() }; val sf = File(sd, "pack.json"); if (!sf.exists()) sf.writeText(STARTER) } catch (_: Throwable) {}
+        try { seedCreative() } catch (_: Throwable) {}
         val st = d.walkTopDown().maxDepth(2).filter { it.name == "pack.json" }.sumOf { it.lastModified() + it.length() }
         if (cache == null || st != stamp) {
             stamp = st
@@ -63,12 +64,13 @@ object Registry {
         val e = items("elements").map { it.second.optString("name") }; if (e.isNotEmpty()) sb.append("Pack elements (add_element): ").append(e.joinToString(", ")).append('\n')
         val s = items("sounds").map { it.second.optString("name") }; if (s.isNotEmpty()) sb.append("Pack sounds (add_sound): ").append(s.joinToString(", ")).append('\n')
         val c = captionStyleNames(); if (c.isNotEmpty()) sb.append("Pack caption styles (add_captions style): ").append(c.joinToString(", ")).append('\n')
+        val r = items("recipes"); if (r.isNotEmpty()) sb.append("Recipes (add_recipe name + params; assemble scenes from these instead of drawing): ").append(r.joinToString("; ") { val o = it.second; o.optString("name") + " [" + (o.optJSONObject("params")?.keys()?.asSequence()?.filter { k -> k !in setOf("c1", "c2", "bg", "bg2", "bgel", "start", "dur") }?.joinToString(",") ?: "") + "]" }).append('\n')
         return if (sb.isEmpty()) "(no packs installed; the agent can create items with register_item, the user can import a pack from the Packs button)" else sb.toString()
     }
 
     /** kind transitions|elements|sounds|captionStyles; item is the JSON object. Saved in the "user" pack, replacing the same name. */
     @Synchronized fun register(kind: String, item: JSONObject): String {
-        if (kind !in listOf("transitions", "elements", "sounds", "captionStyles")) return "error: kind must be transitions, elements, sounds or captionStyles"
+        if (kind !in listOf("transitions", "elements", "sounds", "captionStyles", "recipes")) return "error: kind must be transitions, elements, sounds, captionStyles or recipes"
         val name = item.optString("name").trim(); if (name.isEmpty() || !name.matches(Regex("[A-Za-z0-9_\\- ]{1,40}"))) return "error: name is required (letters, digits, - _ and space, max 40)"
         val d = File(dir(), "user").apply { mkdirs() }
         val f = File(d, "pack.json")
@@ -105,9 +107,9 @@ object Registry {
     }
 
     fun removePack(id: String) { try { File(dir(), id).deleteRecursively() } catch (_: Throwable) {}; cache = null }
-    fun packList(): List<Triple<String, String, String>> = packs().map { (f, p) -> Triple(f.name, p.optString("name", f.name), listOf("transitions", "elements", "sounds", "captionStyles").joinToString(" ") { k -> "${p.optJSONArray(k)?.length() ?: 0} ${k.take(5)}" }) }
+    fun packList(): List<Triple<String, String, String>> = packs().map { (f, p) -> Triple(f.name, p.optString("name", f.name), KINDS.joinToString(" ") { k -> "${p.optJSONArray(k)?.length() ?: 0} ${k.take(5)}" }) }
 
-    private val KINDS = listOf("transitions", "elements", "sounds", "captionStyles")
+    private val KINDS = listOf("transitions", "elements", "sounds", "captionStyles", "recipes")
 
     /** (kind, name) of every item in a pack. */
     fun itemsOfPack(id: String): List<Pair<String, String>> {
@@ -195,4 +197,81 @@ object Registry {
             android.graphics.BitmapFactory.decodeFile(f.path)
         }
     } catch (_: Throwable) { null }
+
+    // ---------------------------------------------------------------- creative library (bundled data, written once per version)
+    private const val CREATIVE_VERSION = 3
+    private var seeded = false
+    private fun seedCreative() {
+        if (seeded) return
+        val d = File(dir(), "creative").apply { mkdirs() }
+        val pf = File(d, "pack.json")
+        val cur = try { if (pf.exists()) JSONObject(pf.readText()).optInt("version", 0) else 0 } catch (_: Throwable) { 0 }
+        if (cur >= CREATIVE_VERSION) { seeded = true; return }
+        val am = Session.app.assets
+        val out = JSONObject().put("name", "Creative library").put("version", CREATIVE_VERSION)
+        for (f in listOf("creative_elements.json", "creative_misc.json", "creative_recipes.json")) {
+            val j = JSONObject(am.open("packs/$f").bufferedReader().use { it.readText() })
+            for (k in j.keys()) out.put(k, j.get(k))
+        }
+        val snd = JSONArray()
+        for ((n, role) in SfxSynth.NAMES) { SfxSynth.write(n, File(d, "$n.wav")); snd.put(JSONObject().put("name", n).put("file", "$n.wav").put("role", role).put("volume", 0.7)) }
+        out.put("sounds", snd)
+        pf.writeText(out.toString()); seeded = true
+    }
+
+    fun recipe(name: String): JSONObject? = items("recipes").firstOrNull { it.second.optString("name").equals(name, true) }?.second
+
+    private class Ex(val s: String, val v: Map<String, Double>) {
+        var i = 0
+        fun ws() { while (i < s.length && s[i] == ' ') i++ }
+        fun expr(): Double { var a = term(); while (true) { ws(); if (i < s.length && (s[i] == '+' || s[i] == '-')) { val o = s[i++]; val b = term(); a = if (o == '+') a + b else a - b } else return a } }
+        fun term(): Double { var a = atom(); while (true) { ws(); if (i < s.length && (s[i] == '*' || s[i] == '/')) { val o = s[i++]; val b = atom(); a = if (o == '*') a * b else a / b } else return a } }
+        fun atom(): Double {
+            ws(); if (i >= s.length) throw RuntimeException("bad expression")
+            if (s[i] == '(') { i++; val a = expr(); ws(); if (i < s.length && s[i] == ')') i++; return a }
+            if (s[i] == '-') { i++; return -atom() }
+            val st = i
+            if (s[i].isDigit() || s[i] == '.') { while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++; return s.substring(st, i).toDouble() }
+            while (i < s.length && (s[i].isLetterOrDigit() || s[i] == '_')) i++
+            val k = s.substring(st, i); return v[k] ?: throw RuntimeException("unknown name '$k'")
+        }
+    }
+
+    private val NUMKEYS = setOf("start", "dur", "x", "y", "w", "h", "size", "opacity", "rot", "layer", "step", "hold", "yStep", "strokeW", "radius", "transDur", "volume", "kbz0", "kbz1")
+
+    /** Expands a recipe into (tool, args) steps. Placeholders {name}; strings starting with = are arithmetic over the params plus S (short side px), W, H. */
+    fun expandRecipe(name: String, given: JSONObject, cw: Int, ch: Int): Pair<String, List<Pair<String, JSONObject>>> {
+        val r = recipe(name) ?: return Pair("error: no recipe '$name'. " + describe(), emptyList())
+        val params = HashMap<String, String>()
+        val def = r.optJSONObject("params") ?: JSONObject()
+        for (k in def.keys()) params[k] = def.get(k).toString()
+        for (k in given.keys()) { val v = given.get(k); if (k != "name" && v.toString().isNotEmpty()) params[k] = v.toString() }
+        val nums = HashMap<String, Double>(); nums["S"] = Math.min(cw, ch).toDouble(); nums["W"] = cw.toDouble(); nums["H"] = ch.toDouble()
+        for ((k, v) in params) v.toDoubleOrNull()?.let { nums[k] = it }
+        fun sub(t: String): String { var o = t; for ((k, v) in params) o = o.replace("{$k}", v); return o }
+        fun conv(key: String, v: Any?): Any? = when (v) {
+            is String -> {
+                if (v.startsWith("=")) Ex(v.substring(1), nums).expr()
+                else { val t = sub(v); if (key in NUMKEYS) (t.toDoubleOrNull() ?: t) else if (key == "verbatim" || key == "dup_ok") t.equals("true", true) else t }
+            }
+            is JSONArray -> { val a = JSONArray(); for (n in 0 until v.length()) { val e = conv(key, v.get(n)); if (e is String && e.isEmpty()) continue; a.put(e) }; a }
+            else -> v
+        }
+        val steps = ArrayList<Pair<String, JSONObject>>()
+        val arr = r.optJSONArray("steps") ?: JSONArray()
+        for (n in 0 until arr.length()) {
+            val st = arr.getJSONObject(n)
+            val cond = st.optString("if"); if (cond.isNotEmpty() && (params[cond] ?: "").isEmpty()) continue
+            val tool = st.optString("tool"); val a = JSONObject()
+            var skip = false
+            for (k in st.keys()) { if (k == "tool" || k == "if") continue
+                val c = conv(k, st.get(k))
+                if (k == "text" && c is String && c.isEmpty()) { skip = true }
+                if (k == "lines" && c is JSONArray && c.length() == 0) skip = true
+                if (k == "items" && c is JSONArray && c.length() == 0) skip = true
+                a.put(k, c) }
+            if (!skip) steps.add(Pair(tool, a))
+        }
+        return Pair("ok", steps)
+    }
 }
