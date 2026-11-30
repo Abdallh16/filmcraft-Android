@@ -247,6 +247,55 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
     // ------------------------------------------------------------ plan (storyboard lives in state, not in chat tokens)
     private fun plan(): JSONObject? = try { if (planFile.exists()) JSONObject(planFile.readText()) else null } catch (_: Throwable) { null }
 
+
+    private val EXTRA = """
+
+LIBRARY FIRST: assemble from the library instead of drawing. Call list_registry once per video. Use add_recipe for whole scenes (title_card, quote_card, verse_frame, big_stat, three_points_stack / three_points_row, icon_focus, list_reveal, slide_bullets, kinetic_words, timeline_steps, before_after, question_hook, thought_idea, photo_caption, section_header, lower_name, outro_cta), add_element for icons, shapes, ornaments, dividers, frames and the bg-* patterns (for bg-* elements color = pattern colour and color2 = base colour; they sit at the back), add_sound for sfx (whoosh, pop, ding, impact, riser, sparkle, page-flip, click, chime). Hand-write SVG (add_svg) only when nothing in the library fits, and keep it simple. Your creativity goes into choosing, combining, timing and colour, not into raw drawing, which often comes out broken.
+FORMATS: choose the canvas first with set_canvas. Shorts/reels/TikTok 9:16 (15-60 s, a new visual every 1-3 s, big text). Long videos 16:9 (a change every 3-8 s, chapters with section_header). Square 1:1. Slides 16:9 (6-10 s per slide, slide_bullets, calm motion). Photo stories (ken-burns on images, photo_caption). Recipes scale with the canvas.
+VOICE-OVER AND TRANSCRIPT: when the user gives a voice file and a transcript with seconds, put the voice on the audio track (role voice, start 0), call import_transcript with the text, then use the segment times for EVERYTHING: scene boundaries on segment boundaries, captions via apply_transcript_captions, visuals timed to the words. The video length equals the voice length. Never invent timing when a transcript exists. If there is no voice, speak_script gives a robotic fallback voice (tell the user it is the phone voice).
+SCRIPT APPROVAL: if the user gave no script and the video is over about 20 s, or he asks to see the script first, call propose_script (scenes with narration, seconds, visual idea), then STOP and wait: the app asks him to approve. Build only after he approves.
+SACRED TEXT: Quran verses, hadith, duas and quotations must be word for word what the user typed or attached: put them in text clips with verbatim true (or use verse_frame / quote_card) and never rewrite, complete, correct or translate-in-place from memory. If you need a verse he did not give, ask him for the text. For religious topics draw no human figures or faces (use calligraphy, ornaments, nature, light, abstract icons).
+QUALITY GATES: check_timeline must show no BLOCKING issue before render_video. After building each scene call inspect_frames on 2 frames of that scene and fix what vision reports. For videos over 30 s call set_style_bible once (palette, fonts, rules) and stay inside it.
+"""
+
+    private val styleFile = File(project.dir.parentFile, "style.json")
+    private val scriptFile = File(project.dir.parentFile, "script.json")
+    private val userTextFile = File(project.dir.parentFile, "usertext.txt")
+    fun scriptPending(): Boolean = try { scriptFile.exists() && !JSONObject(scriptFile.readText()).optBoolean("approved", false) } catch (_: Throwable) { false }
+    fun scriptDisplay(): String = try {
+        val j = JSONObject(scriptFile.readText()); val sb = StringBuilder(j.optString("title")).append("  (").append(j.optString("format")).append(")\n\n")
+        val sc = j.optJSONArray("scenes") ?: JSONArray()
+        for (i in 0 until sc.length()) { val o = sc.getJSONObject(i); sb.append(o.optInt("n", i + 1)).append(". [").append(o.optDouble("dur", 0.0)).append("s] ").append(o.optString("narration")).append("\n   \u25B8 ").append(o.optString("visual")).append("\n\n") }
+        sb.toString()
+    } catch (_: Throwable) { "" }
+    fun approveScript() { try { val j = JSONObject(scriptFile.readText()); j.put("approved", true); scriptFile.writeText(j.toString()) } catch (_: Throwable) {} }
+    private fun scriptText(): String = try {
+        if (!scriptFile.exists()) "" else { val j = JSONObject(scriptFile.readText()); "\n\nSCRIPT (" + (if (j.optBoolean("approved", false)) "APPROVED by the user: build exactly this" else "WAITING for the user's approval: do not build") + "):\n" + scriptDisplay() }
+    } catch (_: Throwable) { "" }
+    private fun styleText(): String = try {
+        if (!styleFile.exists()) "" else "\n\nSTYLE BIBLE (stay inside it): " + styleFile.readText().take(1500)
+    } catch (_: Throwable) { "" }
+    private val BUILD_TOOLS = setOf("update_clip", "delete_clip", "split_clip", "duplicate_clip", "render_video", "set_keyframes", "ripple_delete", "speak_script", "freeze_frame", "reverse_clip", "copy_keyframes", "merge_scenes", "restyle_captions", "apply_transcript_captions")
+
+    private fun recipeRun(args: JSONObject): String {
+        val given = JSONObject(); args.optJSONObject("params")?.let { for (k in it.keys()) given.put(k, it.get(k)) }
+        for (k in listOf("start", "dur")) if (args.has(k)) given.put(k, args.get(k))
+        for (k in args.keys()) if (k !in setOf("name", "params", "start", "dur") && !given.has(k)) given.put(k, args.get(k))
+        val (cw, ch) = canvas()
+        val (st, steps) = Registry.expandRecipe(args.optString("name"), given, cw, ch)
+        if (st != "ok") return st
+        host.say("\uD83E\uDDE9 recipe ${args.optString("name")}")
+        var okN = 0; val errs = ArrayList<String>()
+        for ((tool, a) in steps) {
+            if (tool == "add_text_sequence" && a.optDouble("hold", 2.0) < 0.5) a.put("hold", 0.5)
+            val r = try { if (tool == "add_element") gen.addElement(a) else runTool(tool, a) } catch (e: Throwable) { "error: ${e.message}" }
+            if (r.startsWith("error")) errs.add("$tool: ${r.take(160)}") else okN++
+        }
+        return if (errs.isEmpty()) "ok: recipe '${args.optString("name")}' placed $okN items. Check with inspect_frames." else "partial: $okN placed, ${errs.size} failed: " + errs.joinToString(" | ")
+    }
+
+    private fun transcriptFile() = File(project.dir.parentFile, "transcript.json")
+
     private fun planText(): String {
         val p = plan() ?: return ""
         val sb = StringBuilder("\n\nPLAN (saved storyboard; build scene by scene, mark each with update_plan):\n")
@@ -415,6 +464,12 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
             JSONObject().put("kind", s("transitions|elements|captionStyles")).put("item", JSONObject().put("type", "object").put("description", "the item")), listOf("kind", "item")))
         a.put(fn("register_file", "Save a file the user attached (see list_files) as a reusable pack item, kept for all future projects. kind sound|image|lottie, name for the item, path = project path e.g. assets/boom.mp3. Then use add_sound / add_element with that name.", JSONObject().put("kind", s("sound|image|lottie")).put("name", s("item name")).put("path", s("project path")), listOf("kind", "name", "path")))
         a.put(fn("install_pack_url", "Download and install a pack (pack.json or zip) from an https URL the user gave. Only use a URL the user provided.", JSONObject().put("url", s("https url")), listOf("url")))
+        a.put(fn("add_recipe", "Place a whole ready-made scene from the library (see list_registry 'Recipes'). name + params object (e.g. title, sub, t1..t3, icon1..3, items) + start + dur. Colours c1 text, c2 accent, bg, bg2 backdrop, bgel = a bg-* pattern element name. Much more reliable than drawing.", JSONObject().put("name", s("recipe name")).put("params", JSONObject().put("type", "object").put("description", "recipe parameters")).put("start", n("seconds")).put("dur", n("seconds")), listOf("name")))
+        a.put(fn("import_transcript", "Parse the transcript the user gave with timings in seconds (SRT, VTT, 'start end text', 'start text' or JSON) and save it. Give text or a project path. Returns segments [{start,dur,text}] to time the whole video to the voice-over.", JSONObject().put("text", s("transcript text")).put("path", s("project file path")), emptyList()))
+        a.put(fn("apply_transcript_captions", "Add styled captions from the saved transcript, timed exactly to its segments. style as add_captions.", JSONObject().put("style", s("caption style")).put("y", n("0-1")).put("size", n("px")), emptyList()))
+        a.put(fn("speak_script", "FALLBACK voice-over with the phone's own text-to-speech (robotic, offline). lines[] narration, start seconds, gap seconds between lines. Places the voice clips and saves the transcript with the real durations.", JSONObject().put("lines", sarr("narration lines")).put("start", n("seconds")).put("gap", n("seconds, default 0.4")), listOf("lines")))
+        a.put(fn("propose_script", "Show the user a script to approve BEFORE building. scenes: [{n, narration, dur, visual}]. After calling this, stop and wait; building is blocked until he approves in the app.", JSONObject().put("title", s("video title")).put("format", s("e.g. 9:16 short 45s")).put("scenes", arr("[{n,narration,dur,visual}]")), listOf("scenes")))
+        a.put(fn("set_style_bible", "Save the visual rules for this video once: palette (hex list), titleFont, bodyFont, rules (short text). Later checks warn about colours and fonts outside it.", JSONObject().put("palette", sarr("hex colours")).put("titleFont", s("font")).put("bodyFont", s("font")).put("rules", s("short rules")), listOf("palette")))
         a.put(fn("plan_style", "Pick a distinct visual identity for THIS video before building: palette, background style, font, motion feel, layout. Call it once at the start (seed random each time) and follow it. Optional mood word (tech, warm, light, elegant, playful, news, sport, kids...). Never reuse the previous video's look.", JSONObject().put("seed", n("optional random seed")).put("arabic", JSONObject().put("type", "boolean")).put("mood", s("optional mood keyword")), emptyList()))
         a.put(fn("add_background_art", "Generated art background (full canvas, lowest layer) for a time range. style: ${Art.styles.joinToString("|")}|random. palette: ${Art.palettes.joinToString("|") { it.name }} or give color/color2 (background gradient) and accent/accent2. Different seed = different layout. Use a DIFFERENT style or seed per scene so scenes do not look alike.", JSONObject().put("style", s("style or random")).put("palette", s("palette name")).put("color", s("#rrggbb")).put("color2", s("#rrggbb")).put("accent", s("#rrggbb")).put("accent2", s("#rrggbb")).put("seed", n("integer")).put("start", n("seconds")).put("dur", n("seconds")).put("trans", s("transition in")), emptyList()))
         a.put(fn("plan_scenes", "Scene pipeline step 1: declare the scenes BEFORE building (replaces the plan). Each scene: name, dur seconds, goal. Start times are computed back-to-back. Then build scene 1 only, run check_timeline and inspect_frames on it, set_scene verified, then the next. Finish with merge_scenes.", JSONObject().put("scenes", JSONObject().put("type", "array").put("items", JSONObject().put("type", "object").put("properties", JSONObject().put("name", s("scene name")).put("dur", n("seconds")).put("goal", s("what this scene shows"))))), listOf("scenes")))
@@ -550,7 +605,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         ensureMeta()
         val lim = prefs.limits(prefs.model)
         val cur = try { compact(host.exec("get_timeline", JSONObject())) } catch (_: Throwable) { "{}" }
-        val sysFixed = system + Skills.promptText(Session.app) + planText() + journal.promptText() +
+        val sysFixed = system + EXTRA + Skills.promptText(Session.app) + planText() + styleText() + scriptText() + journal.promptText() +
             "\n\nCURRENT TIMELINE (authoritative and live: the user may have edited it by hand since your last turn; always build on it):\n" + cur
         val toolChars = tools().toString().length
         val budget = ModelLimits.historyChars(lim.ctx, if (curMax > 0) Math.min(curMax, lim.out) else lim.out, sysFixed.length + toolChars / 2)
@@ -749,6 +804,8 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
     }
 
     private fun runTool(name: String, args: JSONObject): String {
+        if ((name.startsWith("add_") || name in BUILD_TOOLS || name == "svg_template") && scriptPending()) return "error: the script is waiting for the user's approval. Do not build. End your turn with a short message asking him to approve or request changes."
+        if ((name == "render_video" || name == "merge_scenes")) { val chk = try { host.exec("check_timeline", JSONObject()) } catch (_: Throwable) { "" }; if (chk.contains("BLOCKING")) return "error: blocked until fixed:\n" + chk.take(1800) }
         return try {
             when (name) {
                 "save_plan" -> {
@@ -825,6 +882,52 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                 "add_sound" -> gen.addSound(args)
                 "register_file" -> { val f = project.resolve(args.optString("path")); if (f == null) "error: bad path" else Registry.registerFile(args.optString("kind"), args.optString("name"), f) }
                 "install_pack_url" -> { host.say("\uD83D\uDCE6 downloading pack..."); Registry.installUrl(args.optString("url")) }
+                "add_recipe" -> recipeRun(args)
+                "import_transcript" -> {
+                    val txt = if (args.optString("text").isNotEmpty()) args.optString("text") else { val f = project.resolve(args.optString("path")); if (f == null || !f.isFile) return "error: give text or a valid path" else f.readText() }
+                    val segs = Transcript.parse(txt)
+                    if (segs.isEmpty()) return "error: no timed lines found. Use lines like '0:03.5 - 0:07.0 text', SRT, or 'start end text' in seconds."
+                    transcriptFile().writeText(Transcript.toJson(segs).toString()); try { userTextFile.appendText(txt + "\n") } catch (_: Throwable) {}
+                    host.say("\uD83D\uDCDD transcript: ${segs.size} segments, ${"%.1f".format(segs.last().end)}s")
+                    "ok: ${segs.size} segments, ends at ${"%.2f".format(segs.last().end)}s. Time everything to these: " + Transcript.toJson(segs).toString().take(6000)
+                }
+                "apply_transcript_captions" -> {
+                    val f = transcriptFile(); if (!f.exists()) return "error: no transcript saved, call import_transcript first"
+                    val a2 = JSONObject(args.toString()); a2.put("segments", JSONArray(f.readText()))
+                    runTool("add_captions", a2)
+                }
+                "speak_script" -> {
+                    val ln = args.optJSONArray("lines") ?: return "error: lines required"
+                    val lines = ArrayList<String>(); for (i in 0 until ln.length()) ln.optString(i).trim().takeIf { it.isNotEmpty() }?.let { lines.add(it) }
+                    if (lines.isEmpty()) return "error: no lines"
+                    host.say("\uD83D\uDDE3 phone voice: ${lines.size} lines")
+                    val stamp = System.currentTimeMillis() % 100000
+                    val files = lines.indices.map { File(project.dir, "assets/tts_${stamp}_${it + 1}.wav") }
+                    val r = Tts.synth(lines, files); if (r != "ok") return r
+                    var t = args.optDouble("start", 0.0); val gap = args.optDouble("gap", 0.4); val segs = JSONArray(); val sb = StringBuilder()
+                    for ((i, f) in files.withIndex()) {
+                        val d = Tts.durationSec(f).let { if (it <= 0.0) 2.0 else it }
+                        val rr = runTool("add_clip", JSONObject().put("track", "audio").put("src", "assets/" + f.name).put("start", t).put("role", "voice").put("volume", 1.0))
+                        if (rr.startsWith("error")) sb.append(rr.take(120)).append("; ")
+                        segs.put(JSONObject().put("start", Math.round(t * 100) / 100.0).put("dur", Math.round(d * 100) / 100.0).put("text", lines[i]))
+                        t += d + gap
+                    }
+                    transcriptFile().writeText(segs.toString())
+                    (if (sb.isEmpty()) "ok" else "partial ($sb)") + ": voice placed, ends at ${"%.2f".format(t - gap)}s. Transcript saved: " + segs.toString().take(5000)
+                }
+                "propose_script" -> {
+                    val sc = args.optJSONArray("scenes") ?: return "error: scenes required"
+                    if (sc.length() == 0) return "error: no scenes"
+                    for (i in 0 until sc.length()) sc.optJSONObject(i)?.let { if (!it.has("n")) it.put("n", i + 1) }
+                    scriptFile.writeText(JSONObject().put("title", args.optString("title")).put("format", args.optString("format")).put("scenes", sc).put("approved", false).toString())
+                    host.say("\uD83D\uDCDC script ready for approval")
+                    "ok: script saved and shown to the user. STOP NOW: end your turn with one short message asking him to approve it in the app or tell you what to change. Do not build until he approves."
+                }
+                "set_style_bible" -> {
+                    val pal = args.optJSONArray("palette") ?: return "error: palette required"
+                    styleFile.writeText(args.toString()); host.say("\uD83C\uDFA8 style bible saved (${pal.length()} colours)")
+                    "ok: style bible saved; stay inside it"
+                }
                 "list_registry" -> Registry.describe()
                 "register_item" -> Registry.register(args.optString("kind"), args.optJSONObject("item") ?: JSONObject())
                 "read_file" -> gen.readFile(args)
@@ -978,7 +1081,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
     /** Add a new user message and run the turn. On failure history is kept so resume() continues the same turn. */
     fun send(userText: String): String {
         turnSeq++
-        if (!userText.startsWith(NUDGE)) journal.begin(userText)
+        if (!userText.startsWith(NUDGE)) { journal.begin(userText); try { userTextFile.appendText(userText + "\n") } catch (_: Throwable) {} }
         history.add(JSONObject().put("role", "user").put("content", userText))
         save()
         return loop()
