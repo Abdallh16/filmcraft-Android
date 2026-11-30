@@ -449,6 +449,7 @@ class Gen(
     fun addElement(a: JSONObject): String {
         val nm = a.optString("name"); val (f, e) = Registry.element(nm) ?: return "error: no element '$nm'. " + Registry.describe()
         val pass = JSONObject(); for (k in listOf("start", "dur", "x", "y", "layer", "opacity", "anim", "trans", "transDur", "rot", "w", "h")) if (a.has(k)) pass.put(k, a.get(k))
+        if (e.optBoolean("bg")) { if (!pass.has("layer")) pass.put("layer", -9); if (!pass.has("w")) pass.put("w", 1.0); if (!pass.has("h")) pass.put("h", 1.0); if (!pass.has("anim")) pass.put("anim", "none") }
         if (!pass.has("w") && e.has("w")) pass.put("w", e.optDouble("w")); if (!pass.has("h") && e.has("h")) pass.put("h", e.optDouble("h"))
         if (e.optString("svg").isNotEmpty()) {
             val (cw, ch) = canvas()
