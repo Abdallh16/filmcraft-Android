@@ -34,7 +34,7 @@ class Sub(
         private val DENY = setOf("delegate", "render_video", "set_canvas", "save_plan", "update_plan")
         private val ONLY = mapOf(
             "planner" to setOf("get_timeline", "plan_style", "plan_scenes", "check_timeline", "list_files", "set_font"),
-            "qa_reviewer" to setOf("use_skill", "get_timeline", "check_timeline", "inspect_frames", "clip_info", "update_clip", "delete_clip", "set_scene", "split_clip", "set_keyframes"),
+            "qa_reviewer" to setOf("review_video", "use_skill", "get_timeline", "check_timeline", "inspect_frames", "clip_info", "update_clip", "delete_clip", "set_scene", "split_clip", "set_keyframes"),
             "asset_finder" to setOf("wiki_search", "wiki_article", "wiki_images", "use_skill", "search_media", "download_media", "media_info", "list_files", "get_timeline"),
             "audio" to setOf("search_media", "download_media", "media_info", "list_files", "get_timeline", "add_track", "add_clip", "update_clip", "set_keyframes", "delete_clip", "check_timeline")
         )
