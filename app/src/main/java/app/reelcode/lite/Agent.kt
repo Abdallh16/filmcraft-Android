@@ -318,6 +318,7 @@ QUALITY GATES: check_timeline must show no BLOCKING issue before render_video. A
         val (st, steps) = Registry.expandRecipe(args.optString("name"), given, cw, ch)
         if (st != "ok") return st
         host.say("\uD83E\uDDE9 recipe ${args.optString("name")}")
+        Styles.noteRecipe(project.dir.parentFile, args.optString("name"))
         var okN = 0; val errs = ArrayList<String>()
         for ((tool, a) in steps) {
             if (tool == "add_text_sequence" && a.optDouble("hold", 2.0) < 0.5) a.put("hold", 0.5)
@@ -455,6 +456,10 @@ QUALITY GATES: check_timeline must show no BLOCKING issue before render_video. A
         a.put(fn("add_credits", "Add a short credits card at the end of the video listing the sources and licences saved in assets/credits.txt (photos, Wikipedia text, Quran text). Use for documentaries and any video with attribution-required media.", JSONObject().put("dur", n("seconds, default 4")).put("color", s("text hex, default #F8FAFC")).put("bg", s("background hex, default #0F172A")), emptyList()))
         a.put(fn("research_topic", "BUILT-IN RESEARCH for documentaries, history, news, places, people and any real-photo request. Runs Wikipedia search, reads the best article, downloads 6-8 real photos from it plus map/photo searches (Commons, Library of Congress, archive.org), and returns a fact outline with the saved files and licences. Call it FIRST, then propose_media, then build only from approved files.", JSONObject().put("topic", s("the subject, e.g. October War 1973")).put("lang", s("ar or en (default en; Arabic topics: ar, then also try en)")).put("extra", s("optional extra search words in English for photos")), listOf("topic")))
         a.put(fn("propose_media", "Show the user the fetched real photos in a grid so he can untick wrong ones BEFORE building. Call after research_topic / wiki_images / search_media, then STOP and wait for his approval; rejected files are deleted.", JSONObject(), emptyList()))
+        a.put(fn("choose_style", "STYLE FIRST: pick the video style for this project before building. style = ${Styles.ALL.joinToString("|") { it.id }}|auto (auto picks from topic). Returns the style kit: palette, fonts, backgrounds, recipes, transitions, caption style, look, music mood and the style's directing rules. Videos must not all look alike: the app remembers the last styles and varies palette and backgrounds. If the user named a style use it; if the topic is ambiguous or sensitive (religion) ask first. Call once at the start, then follow the kit.", JSONObject().put("style", s("style id or auto")).put("topic", s("the video topic or script in one or two lines")).put("seed", n("optional number to vary the palette")), listOf("topic")))
+        a.put(fn("sound_director", "Ask the SOUND DIRECTOR (a separate decision model, it never makes audio). mode plan: give script (or the plan text), style, seconds, voice (yes/no) and get mood, genre, tempo, instruments, volume, avoid-list, 3 English music search queries and timed sound-effect cues. mode rank: give script (topic/mood) and candidates (one track per line: title, creator, length) and get a ranking and a reject list. Call it BEFORE choosing music and use its queries in search_media; never put music in a video without it when the topic is serious (war, psychology, religion).", JSONObject().put("mode", s("plan|rank")).put("script", s("script, plan or topic")).put("style", s("video style")).put("seconds", n("video length")).put("voice", s("yes|no")).put("candidates", s("tracks, one per line")), listOf("script")))
+        a.put(fn("library_search", "Look in the GLOBAL media library (everything fetched in earlier projects) before downloading. type image|video|audio, query topic words. search_media already does this automatically; use this to see what exists.", JSONObject().put("type", s("image|video|audio")).put("query", s("topic words")).put("count", n("1-12")), listOf("query")))
+        a.put(fn("reject_media", "Mark a fetched photo/clip/track as UNRELATED or bad for a topic so it is never offered again for that topic (use when a music track or image does not fit the video). Then delete its clip and search again.", JSONObject().put("path", s("project path of the file")).put("topic", s("topic words it does not fit")), listOf("path")))
         a.put(fn("review_video", "WHOLE-VIDEO REVIEW of the assembled result (not single scenes): code metrics for pacing, transitions, text style consistency, repeats, audio coverage, hook and ending, plus a vision pass over first, cut-boundary and last frames, plus the storyboard. Call it after all scenes are built and before render_video / the final answer, fix every issue it lists, then call it once more.", JSONObject(), emptyList()))
         a.put(fn("set_canvas", "Set the video canvas. Any ratio works. Preview and export use exactly this size (multiples of 16).",
             JSONObject().put("aspect", s("W:H such as 9:16, 16:9, 1:1, 4:5, 3:4, 4:3, 21:9, 2:3")).put("resolution", n("short side in px, 240-1080, default 720"))
@@ -474,7 +479,7 @@ QUALITY GATES: check_timeline must show no BLOCKING issue before render_video. A
                 .put("kbz0", n("IMAGE ken-burns zoom start")).put("kbz1", n("IMAGE ken-burns zoom end"))
                 .put("rot", n("rotation degrees")).put("opacity", n("0-1")).put("layer", n("-9..9 stacking inside a track, default 0"))
                 .put("trans", s("transition in: fade|slide-left|slide-right|slide-up|slide-down|zoom-in|zoom-out|wipe-right|wipe-left|wipe-down|wipe-up|circle")).put("transDur", n("seconds, default 0.5"))
-                .put("filter", s("none|bw|warm|cool|vivid|fade|cinema|sepia"))
+                .put("filter", s("none|bw|warm|cool|vivid|fade|cinema|sepia|noir|cyberpunk|vintage|vhs|dark-psych|dream|golden|doc-grit"))
                 .put("role", s("audio: music|voice|sfx")).put("fadeIn", n("audio fade in s")).put("fadeOut", n("audio fade out s")).put("duck", n("music only: level 0-1 it drops to under speech, e.g. 0.25")), listOf("track")))
         a.put(fn("update_clip", "Change fields of an existing clip by id (same fields as add_clip).",
             JSONObject().put("id", s("clip id")).put("fields", JSONObject().put("type", "object").put("description", "fields to change")), listOf("id", "fields")))
@@ -573,7 +578,8 @@ QUALITY BAR
 - Be inventive: diagrams from shapes and arrows, numbered steps, big numbers, icons from search_media (icon), paper cut-out look = layered rounded shapes with a soft shadow.
 
 RULES
-- Workflow for any video longer than ~10s: plan_style, plan_scenes, then for each scene: set_scene building, build it, check_timeline, inspect_frames (1-2 times inside that scene), fix, set_scene verified; finally merge_scenes. Vary backgrounds per scene (add_background_art with different style/seed, or search_media images/video) and never use the same plain gradient everywhere.
+- STYLE FIRST: before building call choose_style (the user's named style, else auto from the topic; ask when religion or the topic is ambiguous). Then call sound_director (mode plan) before choosing music, and use its queries and mood in search_media; if a fetched track or photo does not fit, reject_media it and search again. Follow the style kit; never reuse the same template or the same drawing for different lines.
+- Workflow for any video longer than ~10s: choose_style, plan_style, plan_scenes, then for each scene: set_scene building, build it, check_timeline, inspect_frames (1-2 times inside that scene), fix, set_scene verified; finally merge_scenes. Vary backgrounds per scene (add_background_art with different style/seed, or search_media images/video) and never use the same plain gradient everywhere.
 - Fonts: for Arabic text call set_font once (Tajawal, Cairo, Almarai, Amiri...) before adding text. Use svg_template for lower thirds, callouts, arrows, badges, frames, gradients and vignettes instead of writing SVG by hand. Locked clips (locked=true) and hidden ones are the user's decisions: never change or delete locked clips.
 - Do not stack accidental duplicates: to change an element use update_clip (never add a second copy). Intentional layering is fine (glow, shadow, echo, repeated stickers, loops, same asset at another time/position/size): vary position, size, opacity or timing, or pass dup_ok=true on add_clip. An identical clip at the same place and time is refused as accidental.
 - Never rebuild or clear the timeline. Add with add_clip/add_* tools, change with update_clip, delete only what was asked. The CURRENT TIMELINE below is live (the user may have edited it by hand). After an interrupted turn, continue only what is missing.
@@ -638,7 +644,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         ensureMeta()
         val lim = prefs.limits(prefs.model)
         val cur = try { compact(host.exec("get_timeline", JSONObject())) } catch (_: Throwable) { "{}" }
-        val sysFixed = system + EXTRA + Skills.promptText(Session.app) + planText() + styleText() + scriptText() + mediaText() + journal.promptText() +
+        val sysFixed = system + EXTRA + Skills.promptText(Session.app) + planText() + styleText() + Styles.promptText(project.dir.parentFile) + scriptText() + mediaText() + journal.promptText() +
             "\n\nCURRENT TIMELINE (authoritative and live: the user may have edited it by hand since your last turn; always build on it):\n" + cur
         val toolChars = tools().toString().length
         val budget = ModelLimits.historyChars(lim.ctx, if (curMax > 0) Math.min(curMax, lim.out) else lim.out, sysFixed.length + toolChars / 2)
@@ -898,10 +904,37 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     val f = project.resolve(args.optString("path")) ?: return "error: bad path"
                     if (!f.exists()) "error: not found" else Media.info(f).toString()
                 }
+                "choose_style" -> {
+                    val seed = if (args.has("seed")) args.optLong("seed") else System.nanoTime()
+                    Styles.resetUsage(project.dir.parentFile)
+                    val (st, txt) = Styles.choose(Session.app, project.dir.parentFile, args.optString("style"), args.optString("topic"), seed)
+                    if (st != null) {
+                        try { val vs = JSONObject(File(project.dir.parentFile, "video_style.json").readText()); val pal = vs.getJSONArray("palette")
+                            styleFile.writeText(JSONObject().put("palette", JSONArray().put(pal.getString(0)).put(pal.getString(2)).put(pal.getString(3))).put("titleFont", vs.optString("font")).put("bodyFont", vs.optString("font")).put("rules", st.en).toString()) } catch (_: Throwable) {}
+                        host.say("\uD83C\uDFA8 style: ${st.en}")
+                    }
+                    txt
+                }
+                "sound_director" -> { host.say("\uD83C\uDFA7 sound director"); SoundDirector.run(prefs, args) }
+                "library_search" -> {
+                    val k = args.optString("type", "image").lowercase().let { if (it == "music" || it == "sfx" || it == "sound") "audio" else if (it == "photo") "image" else it }
+                    val hits = MediaLib.find(k, args.optString("query"), args.optInt("count", 6).coerceIn(1, 12))
+                    if (hits.isEmpty()) "library: nothing matching '${args.optString("query")}' ($k). Use search_media." else "library matches (already downloaded earlier; search_media reuses them automatically):\n" + hits.joinToString("\n") { "- " + MediaLib.describe(it) + " [uses ${it.optInt("uses")}]" }
+                }
+                "reject_media" -> {
+                    val f = project.resolve(args.optString("path")) ?: return "error: bad path"
+                    if (!f.exists()) return "error: file not found"
+                    val h = f.let { MediaLib.sha256(it) }
+                    val ok = MediaLib.reject(h, args.optString("topic").ifBlank { args.optString("query") })
+                    if (ok) "ok: rejected for '${args.optString("topic").ifBlank { "its own topic words" }}'. It will not be offered again for that topic. Now remove its clip (delete_clip) and search again with different words." else "error: that file is not in the library (it was not fetched by the search tools)."
+                }
                 "download_media" -> {
                     host.say("\u2B07\uFE0F ${args.optString("path")}")
                     val f = project.resolve(args.optString("path")) ?: return "error: bad path"
-                    val dr = Http.download(args.optString("url"), f)
+                    val dUrl = args.optString("url")
+                    val cached = if (dUrl.isNotBlank()) MediaLib.byUrl(dUrl) else null
+                    val dr = if (cached != null && MediaLib.file(cached).exists()) { try { f.parentFile?.mkdirs(); MediaLib.file(cached).copyTo(f, true); "ok (from library cache, not downloaded again)" } catch (_: Throwable) { Http.download(dUrl, f) } } else Http.download(dUrl, f)
+                    if (dr.startsWith("ok") && cached == null) { try { val k0 = sniffKind(f, f.name); if (k0 == "image" || k0 == "video" || k0 == "audio") MediaLib.record(f, k0, dUrl, f.name, "", "unknown", dUrl, args.optString("path"), 0, 0, 0.0) } catch (_: Throwable) {} }
                     if (dr.startsWith("ok")) { val k = sniffKind(f, f.name); val pub = if (k == "image" || k == "video" || k == "audio") PublicCopy.copy(f, k) else null
                         if (pub != null) { try { File(project.dir, "assets/paths.txt").appendText(args.optString("path") + " | " + pub + "\n") } catch (_: Throwable) {}; dr + "\nPUBLIC COPY (user can open it in his Files or Gallery app): $pub" } else dr } else dr
                 }
@@ -1173,7 +1206,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                 "review_video", "get_timeline", "set_canvas", "add_track", "update_clip", "delete_clip", "check_timeline", "render_video", "set_keyframes", "split_clip", "duplicate_clip", "set_font", "ripple_delete", "inspect_frames", "plan_scenes", "set_scene", "merge_scenes", "copy_keyframes", "clip_info", "freeze_frame", "delete_by_cap" -> {
                     if (name == "render_video") host.say("\uD83C\uDFAC render...")
                     if (name == "inspect_frames") { host.say("\uD83D\uDC41 vision: looking at the frames..."); val r = host.exec(name, args); host.say("\uD83D\uDC41 " + r.substringBefore("\nNOW:").take(500)); r }
-                    else host.exec(name, args)
+                    else host.exec(name, args) + (if (name == "review_video" || name == "check_timeline") Styles.lint(project.dir.parentFile, Session.tl.root) else "")
                 }
                 else -> "error: unknown tool $name"
             }
