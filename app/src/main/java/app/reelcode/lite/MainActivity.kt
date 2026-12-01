@@ -359,6 +359,8 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         m.menu.add(0, 6, 1, "Skills")
         m.menu.add(0, 7, 5, "Layers")
         m.menu.add(0, 9, 5, "Sources / المصادر")
+        m.menu.add(0, 10, 5, "Library / المكتبة")
+        m.menu.add(0, 11, 6, "Open-source credits")
         m.menu.add(0, 8, 6, "Copy timeline JSON (for bug reports)")
         m.setOnMenuItemClickListener {
             when (it.itemId) {
@@ -367,6 +369,8 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                 6 -> showSkills()
                 7 -> showLayers()
                 9 -> showSources()
+                10 -> showLibrary("")
+                11 -> showCredits()
                 8 -> { (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("timeline", tl.root.toString(2))); Toast.makeText(this, "Timeline JSON copied", Toast.LENGTH_SHORT).show() }
                 3 -> { resetTurn(); agent.clear(); chatList.removeAllViews() }
                 5 -> showDebug()
@@ -836,7 +840,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         field("rot", "Rotation (degrees)"); field("opacity", "Opacity 0-1")
         field("anim", "Animation: none, fade, zoom, slide-up, slide-left, pop")
         field("trans", "Transition in: none, fade, slide-left, slide-right, slide-up, slide-down, zoom-in, zoom-out, wipe-right, wipe-left, wipe-down, wipe-up, circle"); field("transDur", "Transition seconds")
-        if (type != "audio") { field("filter", "Filter: none, bw, warm, cool, vivid, fade, cinema, sepia"); field("bright", "Brightness -1..1"); field("contrast", "Contrast 0..2 (1 = normal)"); field("sat", "Saturation 0..2 (1 = normal)") }
+        if (type != "audio") { field("filter", "Filter: none, bw, warm, cool, vivid, fade, cinema, sepia, noir, cyberpunk, vintage, vhs, dark-psych, dream, golden, doc-grit"); field("bright", "Brightness -1..1"); field("contrast", "Contrast 0..2 (1 = normal)"); field("sat", "Saturation 0..2 (1 = normal)") }
         field("start", "Start (s)"); field("dur", "Duration (s)")
         val sv = ScrollView(this); sv.addView(col)
         AlertDialog.Builder(this).setTitle("Edit clip").setView(sv).setPositiveButton("Save") { _, _ ->
@@ -1371,12 +1375,13 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             for ((bi, b) in batches.withIndex()) {
                 val prompt = "You are a senior film editor reviewing the ASSEMBLY of a ${"%.1f".format(java.util.Locale.US, d)}s video (canvas ${tl.width}x${tl.height}), not single scenes. These frames are in time order at " + b.joinToString(", ") { "%.1fs".format(java.util.Locale.US, it) } + " (part ${bi + 1} of ${batches.size}; frames close together are the two sides of a cut). Judge the whole. Also flag as HIGH any visible literal backslash-n, backslash, raw markup or {placeholder} text:\n" +
                     "1 CONTINUITY across a cut: same palette, brightness, fonts and title position, or a jarring jump?\n2 FLOW: does each frame lead to the next, is the cut or transition motivated, is there a visual rhyme?\n3 CONSISTENCY: one visual identity, one text style, one photo treatment (do some photos look colour graded differently?).\n4 REPETITION: same layout or image repeated.\n5 HOOK and ENDING: first frame grabs, last frame closes.\n6 PACING hints from how much changes between frames.\n" +
+                    "4 STYLE FIT: does each frame's drawing or photo match what that moment is about, or is it a generic/unrelated picture? Do consecutive frames reuse the same layout or the same drawing? Flag each as 'S | time | what is wrong | fix'.\n" +
                     "Answer max 140 words, one finding per line: 'W | time range | issue | exact fix (which clip property or which tool)'. If it all flows write 'OK: flows well'."
                 val r = visionAsk(prompt, b)
                 vis.append("VISION (part ${bi + 1}/${batches.size}, frames ${b.joinToString(",") { "%.1fs".format(java.util.Locale.US, it) }}): ").append(r).append("\n")
             }
         }
-        return code + "\nVISION FLOW REVIEW:\n" + vis + "\nNOW (you are the controller): (1) read the metrics, the storyboard and the vision findings together; (2) judge the story order, pacing, repetition, transitions and consistency yourself; (3) fix EVERY real issue with tool calls (update_clip trans/anim/dur/start/colour/font, delete or replace a repeated visual, add a closing scene, adjust audio volume or fades, add a hook); (4) call review_video once more; stop after at most 2 rounds; (5) in your final reply tell the user what the review found and what you changed, and what you left because it is a style choice."
+        return code + Styles.lint(Session.project.dir.parentFile, tl.root) + "\nVISION FLOW REVIEW:\n" + vis + "\nNOW (you are the controller): (1) read the metrics, the storyboard and the vision findings together; (2) judge the story order, pacing, repetition, transitions and consistency yourself; (3) fix EVERY real issue with tool calls (update_clip trans/anim/dur/start/colour/font, delete or replace a repeated visual, add a closing scene, adjust audio volume or fades, add a hook); (4) call review_video once more; stop after at most 2 rounds; (5) in your final reply tell the user what the review found and what you changed, and what you left because it is a style choice."
     }
 
     /** One vision-model request over the given times. Returns the critique text or a readable error (never throws). */
@@ -1526,6 +1531,36 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         val sv = android.widget.ScrollView(this); sv.addView(tv)
         AlertDialog.Builder(this).setTitle("المصادر / Sources (${lines.size})").setView(sv).setPositiveButton("OK", null)
             .setNeutralButton("Copy") { _, _ -> (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("sources", txt)); Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show() }.show()
+    }
+
+    private fun showCredits() {
+        val tv = TextView(this); tv.text = Credits.text(this); tv.setPadding(dp(18), dp(10), dp(18), dp(6)); tv.textSize = 13f; tv.setTextIsSelectable(true)
+        val sv = android.widget.ScrollView(this); sv.addView(tv)
+        AlertDialog.Builder(this).setTitle("Open-source credits").setView(sv).setPositiveButton("OK", null).show()
+    }
+
+    /** Global media library: everything fetched in any project. Tap = actions (reject / delete / un-reject), search box filters by topic words. */
+    private fun showLibrary(q: String) {
+        val all = MediaLib.all(); val qt = MediaLib.tokens(q)
+        val list = if (qt.isEmpty()) all else all.filter { e -> val t = HashSet<String>(); val ta = e.getJSONArray("tags"); for (i in 0 until ta.length()) t.add(ta.getString(i)); qt.any { it in t } || e.optString("title").lowercase().contains(q.lowercase()) }
+        val labels = list.take(300).map { e ->
+            val k = when (e.optString("kind")) { "audio" -> "\uD83C\uDFB5"; "video" -> "\uD83C\uDFAC"; else -> "\uD83D\uDDBC" }
+            val rj = e.optJSONArray("rejected")?.length() ?: 0
+            k + " " + e.optString("title").take(50) + "\n   " + e.optString("license").take(30) + " | used " + e.optInt("uses") + (if (rj > 0) " | REJECTED x$rj" else "")
+        }
+        val box = android.widget.EditText(this); box.hint = "search topic / ابحث"; box.setText(q); box.setSingleLine(true)
+        val lv = android.widget.ListView(this); lv.adapter = android.widget.ArrayAdapter(this, android.R.layout.simple_list_item_1, labels)
+        val col = LinearLayout(this); col.orientation = LinearLayout.VERTICAL; col.setPadding(dp(14), dp(6), dp(14), 0)
+        col.addView(box); col.addView(lv, LinearLayout.LayoutParams(-1, dp(380)))
+        val dlg = AlertDialog.Builder(this).setTitle("المكتبة / Library (${all.size}, ${MediaLib.totalBytes() / 1048576} MB)").setView(col)
+            .setPositiveButton("Search") { _, _ -> showLibrary(box.text.toString()) }.setNegativeButton("Close", null).show()
+        lv.setOnItemClickListener { _, _, pos, _ ->
+            val e = list[pos]
+            AlertDialog.Builder(this).setTitle(e.optString("title").take(60)).setMessage(MediaLib.describe(e) + "\n" + e.optString("page"))
+                .setPositiveButton("Reject (never offer again)") { _, _ -> MediaLib.reject(e.optString("id"), box.text.toString().ifBlank { e.optString("title") }); dlg.dismiss(); showLibrary(q) }
+                .setNeutralButton("Delete") { _, _ -> MediaLib.delete(e.optString("id")); dlg.dismiss(); showLibrary(q) }
+                .setNegativeButton("Allow again") { _, _ -> MediaLib.unreject(e.optString("id")); dlg.dismiss(); showLibrary(q) }.show()
+        }
     }
 
     private fun maybeScriptDialog() {
@@ -1754,6 +1789,10 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         val vBase = field("Vision base URL (empty = same as above)", prefs.visionBase, false)
         val vKey = field("Vision API key (empty = same key)", prefs.visionKey, true)
         val vModel = field("Vision model (empty = nvidia/nemotron-3.5-super-vl-120b-a12b)", prefs.visionModel, false)
+        val aOn = field("Sound director on/off (on or off). It only DECIDES music mood/tempo/effects and ranks tracks; it never makes audio", if (prefs.audioOn) "on" else "off", false)
+        val aBase = field("Sound director base URL", prefs.audioBase, false)
+        val aKey = field("Sound director API key (empty = vision key, then main key)", prefs.audioKey, true)
+        val aModel = field("Sound director model", prefs.audioModel, false)
         val fetch = chip("Fetch models") {}
         fetch.setOnClickListener {
             prefs.baseUrl = base.text.toString(); prefs.apiKey = key.text.toString()
@@ -1785,6 +1824,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                 prefs.outOverride = outOv.text.toString().trim().toIntOrNull() ?: 0
                 prefs.effort = Think.norm(eff.text.toString())
                 prefs.visionOn = vOn.text.toString().trim().lowercase() != "off"; prefs.visionBase = vBase.text.toString(); prefs.visionKey = vKey.text.toString(); prefs.visionModel = vModel.text.toString()
+                prefs.audioOn = aOn.text.toString().trim().lowercase() != "off"; prefs.audioBase = aBase.text.toString(); prefs.audioKey = aKey.text.toString(); prefs.audioModel = aModel.text.toString()
                 prefs.setKey("pexels", kPexels.text.toString()); prefs.setKey("pixabay", kPixabay.text.toString())
                 prefs.setKey("unsplash", kUnsplash.text.toString()); prefs.setKey("freesound", kFreesound.text.toString()); prefs.setKey("giphy", kGiphy.text.toString())
             }
