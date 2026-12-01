@@ -691,6 +691,15 @@ class Compositor(private val projectDir: File) {
             "fade" -> { br += 0.05; ct *= 0.85; sa2 *= 0.8 }
             "cinema" -> { ct *= 1.2; sa2 *= 0.85; tr3 = floatArrayOf(0.95f, 1.02f, 1.08f) }
             "sepia" -> { sa2 *= 0.4; tr3 = floatArrayOf(1.15f, 1.0f, 0.8f) }
+            // looks inspired by ClearCut's filter list (MIT), implemented here as plain colour maths
+            "noir" -> { sa2 *= 0.0; ct *= 1.35; br -= 0.04 }
+            "cyberpunk" -> { sa2 *= 1.5; ct *= 1.15; tr3 = floatArrayOf(1.08f, 0.88f, 1.18f) }
+            "vintage" -> { sa2 *= 0.65; ct *= 0.9; br += 0.03; tr3 = floatArrayOf(1.1f, 1.02f, 0.85f) }
+            "vhs" -> { sa2 *= 1.25; ct *= 0.9; br += 0.04; tr3 = floatArrayOf(1.04f, 0.97f, 1.08f) }
+            "dark-psych" -> { sa2 *= 0.45; ct *= 1.3; br -= 0.07; tr3 = floatArrayOf(0.9f, 0.98f, 1.08f) }
+            "dream" -> { sa2 *= 0.9; ct *= 0.85; br += 0.07; tr3 = floatArrayOf(1.06f, 1.0f, 1.05f) }
+            "golden" -> { sa2 *= 1.15; ct *= 1.08; tr3 = floatArrayOf(1.12f, 1.04f, 0.82f) }
+            "doc-grit" -> { sa2 *= 0.55; ct *= 1.25; br -= 0.03; tr3 = floatArrayOf(1.03f, 1.0f, 0.94f) }
         }
         val adjOn = br != 0.0 || ct != 1.0 || sa2 != 1.0 || tr3[0] != 1f || tr3[2] != 1f
         GLES20.glUniform3f(GLES20.glGetUniformLocation(prog, "uTint"), tr3[0], tr3[1], tr3[2])
