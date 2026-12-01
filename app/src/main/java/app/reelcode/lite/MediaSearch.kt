@@ -273,6 +273,17 @@ object MediaSearch {
         }
         val kind = when (t) { "photo" -> "image"; "music", "sfx", "sound" -> "audio"; "svg", "illustration" -> "vector"; "gif" -> "sticker"; else -> t }
         val notes = ArrayList<String>()
+        // library first: reuse what an earlier project already fetched for this topic instead of downloading again
+        var dlLeft = dl; val reusedIds = HashSet<String>(); val reuseSb = StringBuilder()
+        if (dl > 0 && kind in listOf("image", "video", "audio")) {
+            for (e in MediaLib.find(kind, q, dl)) {
+                val rel = MediaLib.copyInto(project, e) ?: continue
+                reusedIds.add(e.optString("id")); dlLeft--
+                reuseSb.append("REUSED from the library (no download): ${MediaLib.describe(e)}\n    SAVED as $rel\n")
+                if (dlLeft <= 0) break
+            }
+            if (reusedIds.isNotEmpty() && dlLeft <= 0) return reuseSb.toString() + "These files already existed from an earlier search for this topic, so nothing was downloaded again. If a file is wrong for this video, call reject_media on it and search again.\n" + mediaHint(kind)
+        }
         for (src in order) {
             val items: List<Item> = try {
                 when (src) {
@@ -291,17 +302,30 @@ object MediaSearch {
                 }
             } catch (e: Throwable) { notes.add("$src failed: ${e.message?.take(120)}"); emptyList() }
             if (items.isEmpty()) { notes.add("$src: no results"); continue }
-            return report(project, kind, src, items, dl, notes)
+            val rr = report(project, kind, src, items, dlLeft, notes, q, reusedIds)
+            return if (reuseSb.isNotEmpty()) reuseSb.toString() + rr else rr
         }
         return "error: nothing found for '$q' ($kind). " + notes.joinToString("; ") + ". Try other words (English works best) or another source."
     }
 
-    fun report(project: Project, kind: String, src: String, items: List<Item>, dl: Int, notes: List<String>): String {
+    private fun mediaHint(kind: String) = when (kind) {
+        "image" -> "Use add_clip(track:\"image\", src:<saved path>)."
+        "video" -> "Use add_clip(track:\"video\", src:<saved path>, dur, in)."
+        else -> "Use add_clip(track:\"audio\", src:<saved path>, role:\"music\", volume:0.5, fadeIn:1, fadeOut:2, duck:0.25)."
+    }
+
+    fun report(project: Project, kind: String, src: String, items: List<Item>, dl: Int, notes: List<String>, query: String = "", skipIds: Set<String> = emptySet()): String {
         val sb = StringBuilder("source $src, ${items.size} results" + (if (notes.isNotEmpty()) " (" + notes.joinToString("; ") + ")" else "") + "\n")
         var saved = 0
         val credits = File(project.dir, "assets/credits.txt")
         for ((i, it) in items.withIndex()) {
             val line = "[${i + 1}] \"${it.title}\" by ${it.creator}, ${it.license}" + (if (it.w > 0) ", ${it.w}x${it.h}" else "") + (if (it.dur > 0) ", ${"%.1f".format(it.dur)}s" else "")
+            val known = it.urls.firstNotNullOfOrNull { u -> if (u.isEmpty()) null else MediaLib.byUrl(u) }
+            if (known != null && known.optString("id") in skipIds) continue
+            if (known != null && saved < dl && kind in listOf("image", "video", "audio")) {
+                val rel = MediaLib.copyInto(project, known)
+                if (rel != null) { saved++; sb.append("$line\n    REUSED from the library (already downloaded earlier), SAVED as $rel  page: ${it.page}\n"); continue }
+            }
             if (saved < dl) {
                 val base = "${if (src == "iconify") "icon" else kind}_${slug(it.title)}_${(System.currentTimeMillis() % 10000)}"
                 var okPath: String? = null
@@ -326,6 +350,7 @@ object MediaSearch {
                         }
                         credits.parentFile?.mkdirs()
                         credits.appendText("$okPath | ${it.title} | ${it.creator} | ${it.license} | ${it.page}\n")
+                        if (kind == "image" || kind == "video" || kind == "audio") MediaLib.record(f, kind, it.urls.firstOrNull { u -> u.isNotEmpty() } ?: "", it.title, it.creator, it.license, it.page, query.ifEmpty { it.title }, it.w, it.h, it.dur)
                         val pub = PublicCopy.copy(f, kind)
                         if (pub != null) { File(project.dir, "assets/paths.txt").appendText("$okPath | $pub\n"); extra += "\n    PUBLIC COPY (user can open it in his Files or Gallery app): $pub" }
                     } catch (_: Throwable) {}
