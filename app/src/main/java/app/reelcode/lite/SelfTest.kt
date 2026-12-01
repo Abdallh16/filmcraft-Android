@@ -31,6 +31,11 @@ object SelfTest {
             proj.dir.deleteRecursively(); proj.dir.mkdirs(); File(proj.dir.parentFile, "timeline.json").delete()
             tl = Timeline(proj); tl.setCanvas(W, H, 30)
             try {
+                val tk = MediaLib.tokens("The Dark Psychology of manipulation")
+                chk(tk.contains("psychology") && !tk.contains("the"), "media library: topic tokens")
+                chk(Styles.rank("dark psychology manipulation narcissist").firstOrNull()?.first?.id == "darkpsych", "styles: dark psychology topic picks the dark psychology kit")
+            } catch (e: Throwable) { chk(false, "styles/library check threw ${e.message}") }
+            try {
                 chk(TextFix.fix("a\\nb") == "a\nb" && !TextFix.hasArtifact(TextFix.fix("x\\ny")), "text fix: literal backslash-n becomes a real line break")
             } catch (e: Throwable) { chk(false, "text fix threw ${e.message}") }
             try {
