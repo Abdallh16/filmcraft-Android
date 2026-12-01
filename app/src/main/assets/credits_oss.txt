@@ -1,0 +1,25 @@
+ReelCode open-source credits / شكر وتقدير للمصادر المفتوحة
+
+This app reuses IDEAS, NAMES and PARAMETER CONVENTIONS from the open-source projects below. No source code or binary assets were copied: every filter, transition, caption template and overlay in ReelCode was re-implemented here as plain data and colour maths. The credit is given because the lists and structures were inspired by them.
+
+1) ClearCut (SysAdminDoc/ClearCut), MIT License
+   https://github.com/SysAdminDoc/ClearCut
+   Copyright (c) 2026 SysAdminDoc
+   Used as inspiration for: the colour looks noir, cyberpunk, vintage and vhs; the caption template set (classic, word-by-word, bounce, glow, outline, shadow pop, typewriter, neon, comic, minimal, bold center, lower third, subtitle, high contrast, large text) re-created as caption styles named cc-*; and the glitch and VHS scan-line overlays.
+   Changes: everything is re-written for ReelCode's own renderer; parameters were re-tuned and no ClearCut code is included.
+
+   MIT License. Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files, to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, subject to the following conditions: the above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+
+2) FilmCraft (storytold/filmcraft), licensed MIT OR Apache-2.0 at your option (ReelCode uses it under Apache-2.0 terms)
+   https://github.com/storytold/filmcraft
+   Copyright (c) 2026 ArtCraft Team and the FilmCraft contributors.
+   NOTICE: https://github.com/storytold/filmcraft/blob/main/NOTICE
+   The ArtCraft name, wordmark and logos are trademarks of the ArtCraft Team and are NOT used here.
+   Used as inspiration for: the built-in effect preset ideas Fade In, Blur In, Mosaic In, Soft Vignette, Spotlight and Warm Tint, re-created as the transitions fc-fade-in, fc-blur-in, fc-mosaic-in, the overlays fc-soft-vignette and fc-spotlight, and the warm look.
+   Changes: re-implemented from scratch for ReelCode (no Rust code, no assets, no fonts or translations were copied). Apache License 2.0: http://www.apache.org/licenses/LICENSE-2.0
+
+3) Fonts, packs and media
+   Bundled fonts keep their own licences (SIL Open Font License) as listed in the app's fonts folder licence notes. Photos, video and music fetched by search tools are credited per item in the project's Sources screen (Menu > Sources) with creator, licence and page. The Library screen (Menu > Library) keeps that information for every cached file.
+
+4) Models
+   Language, vision and sound-director models are provided by the service you configure in Settings; no model weights are included.
