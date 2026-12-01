@@ -55,6 +55,18 @@ class Prefs(ctx: Context) {
     var visionModel: String
         get() = p.getString("v_model", "") ?: ""
         set(v) { p.edit().putString("v_model", v.trim()).apply() }
+    var audioOn: Boolean
+        get() = p.getBoolean("a_on", true)
+        set(v) { p.edit().putBoolean("a_on", v).apply() }
+    var audioBase: String
+        get() = p.getString("a_base", "https://integrate.api.nvidia.com/v1") ?: ""
+        set(v) { p.edit().putString("a_base", v.trim().trimEnd('/')).apply() }
+    var audioKey: String
+        get() = p.getString("a_key", "") ?: ""
+        set(v) { p.edit().putString("a_key", v.trim()).apply() }
+    var audioModel: String
+        get() = p.getString("a_model", "nvidia/nemotron-3.5-super-vl-120b-a12b") ?: ""
+        set(v) { p.edit().putString("a_model", v.trim()).apply() }
     fun keyOf(name: String): String = p.getString("mk_$name", "") ?: ""
     fun setKey(name: String, v: String) { p.edit().putString("mk_$name", v.trim()).apply() }
     var ctxOverride: Int
