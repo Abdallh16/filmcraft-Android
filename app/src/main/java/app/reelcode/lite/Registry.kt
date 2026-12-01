@@ -210,9 +210,9 @@ object Registry {
         if (cur >= CREATIVE_VERSION) { seeded = true; return }
         val am = Session.app.assets
         val out = JSONObject().put("name", "Creative library").put("version", CREATIVE_VERSION)
-        for (f in listOf("creative_elements.json", "creative_misc.json", "creative_recipes.json")) {
+        for (f in listOf("creative_elements.json", "creative_elements2.json", "creative_misc.json", "creative_recipes.json")) {
             val j = JSONObject(am.open("packs/$f").bufferedReader().use { it.readText() })
-            for (k in j.keys()) out.put(k, j.get(k))
+            for (k in j.keys()) { val v = j.get(k); val ex = out.opt(k); if (ex is JSONArray && v is JSONArray) { for (i in 0 until v.length()) ex.put(v.get(i)) } else out.put(k, v) }
         }
         val snd = JSONArray()
         for ((n, role) in SfxSynth.NAMES) { SfxSynth.write(n, File(d, "$n.wav")); snd.put(JSONObject().put("name", n).put("file", "$n.wav").put("role", role).put("volume", 0.7)) }
