@@ -614,12 +614,61 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
     }
 
     private var curMax = 0
+    private fun isGoogle() = prefs.baseUrl.contains("googleapis.com")
+
+    /** Gemini's OpenAI-compatible endpoint is strict: object schemas need properties, no-arg functions must omit parameters, no private keys in messages. */
+    private fun googleTools(src: JSONArray): JSONArray {
+        val out = JSONArray()
+        for (i in 0 until src.length()) {
+            val t = JSONObject(src.getJSONObject(i).toString()); val f = t.optJSONObject("function") ?: continue
+            val p = f.optJSONObject("parameters")
+            if (p != null) {
+                val pr = p.optJSONObject("properties")
+                if (pr == null || pr.length() == 0) f.remove("parameters") else {
+                    val keys = pr.keys().asSequence().toList()
+                    for (k in keys) { val pv = pr.optJSONObject(k) ?: continue
+                        val it = pv.optJSONObject("items")
+                        if (pv.optString("type") == "array" && it != null && it.optString("type") == "object" && (it.optJSONObject("properties")?.length() ?: 0) == 0) {
+                            val props = JSONObject()
+                            val m = Regex("\\{([^}]*)\\}").find(pv.optString("description"))
+                            if (m != null) for (part in m.groupValues[1].split(',')) { val id = Regex("[A-Za-z_][A-Za-z0-9_]*").find(part.trim())?.value; if (id != null && props.length() < 14) props.put(id, JSONObject().put("type", "string")) }
+                            if (props.length() == 0) props.put("value", JSONObject().put("type", "string"))
+                            pv.put("items", JSONObject().put("type", "object").put("properties", props))
+                        }
+                    }
+                    val req = p.optJSONArray("required"); if (req != null) { val r2 = JSONArray(); for (j in 0 until req.length()) if (pr.has(req.getString(j))) r2.put(req.getString(j)); if (r2.length() == 0) p.remove("required") else p.put("required", r2) }
+                }
+            }
+            out.put(t)
+        }
+        return out
+    }
+    private fun googleMsgs(src: JSONArray): JSONArray {
+        val out = JSONArray()
+        for (i in 0 until src.length()) { val m = JSONObject(src.getJSONObject(i).toString()); val ks = m.keys().asSequence().filter { it.startsWith("_") }.toList(); for (k in ks) m.remove(k); out.put(m) }
+        return out
+    }
+
     private fun body(model: String, msgs: JSONArray, maxTok: Int, variant: JSONObject?, temp: Double = 0.4): String {
-        val b = JSONObject().put("model", model).put("messages", msgs)
-            .put("tools", tools()).put("temperature", temp).put("max_tokens", maxTok).put("stream", true)
+        val g = isGoogle()
+        val b = JSONObject().put("model", if (g) model.removePrefix("models/") else model).put("messages", if (g) googleMsgs(msgs) else msgs)
+            .put("tools", if (g) googleTools(tools()) else tools()).put("temperature", temp).put("max_tokens", maxTok).put("stream", true)
         if (!lean) b.put("tool_choice", "auto")
         if (variant != null) { val k = variant.keys(); while (k.hasNext()) { val n = k.next(); b.put(n, variant.get(n)) } }
         return b.toString()
+    }
+
+    /** After a stubborn 400: send tiny requests to learn whether the model/key or the tools are the problem. Result goes to the log and the error text. */
+    private fun probe(): String {
+        val model = if (isGoogle()) prefs.model.removePrefix("models/") else prefs.model
+        fun go(withTool: Boolean): String = try {
+            val b = JSONObject().put("model", model).put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "Say hi")))
+            if (withTool) b.put("tools", googleTools(tools()).let { a -> JSONArray().put(a.getJSONObject(1)) })
+            val (c, t) = Http.request(prefs.baseUrl + "/chat/completions", prefs.apiKey, b.toString(), 30000)
+            if (c in 200..299) "ok" else "HTTP $c ${t.take(160)}"
+        } catch (e: HttpStatusException) { "HTTP ${e.code} ${e.body.take(160)}" } catch (e: Throwable) { "${e.javaClass.simpleName}: ${e.message}" }
+        val r = "probe plain=" + go(false) + " | probe 1 tool=" + go(true)
+        DebugLog.log(r); return r
     }
 
     @Volatile private var lean = false
@@ -700,7 +749,9 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     continue
                 }
                 if (e.code == 400 && !lean) { lean = true; host.progress("provider refused the request, retrying with plain settings"); DebugLog.log("lean retry after 400: ${e.body.take(160)}"); continue }
-                throw HttpStatusException(e.code, null, e.body + "\n[Hint: the provider rejected the request itself, not the key. Model: ${prefs.model}. For Google use Base URL https://generativelanguage.googleapis.com/v1beta/openai and the model name exactly as the provider lists it.]")
+                val pr = if (isGoogle()) probe() else ""
+                DebugLog.log("final 400 body-size=${body(prefs.model, msgs, maxTok, variant, tp.temp).length} tools=${tools().length()}")
+                throw HttpStatusException(e.code, null, e.body + (if (pr.isNotEmpty()) "\n[Diagnosis: $pr]" else "") + "\n[Hint: the provider rejected the request itself, not the key. Model: ${prefs.model}. For Google use Base URL https://generativelanguage.googleapis.com/v1beta/openai and the model name exactly as the provider lists it.]")
             }
         }
     }
