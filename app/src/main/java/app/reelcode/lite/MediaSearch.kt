@@ -314,12 +314,25 @@ object MediaSearch {
         else -> "Use add_clip(track:\"audio\", src:<saved path>, role:\"music\", volume:0.5, fadeIn:1, fadeOut:2, duck:0.25)."
     }
 
+    private val STOP = setOf("the", "and", "for", "with", "from", "that", "this", "old", "new", "photo", "image", "picture", "file", "jpg", "jpeg", "png", "svg", "historic", "map")
+    private fun stem(w: String) = if (w.length > 4 && w.endsWith("s")) w.dropLast(1) else w
+    /** 0..1: share of the query's meaningful words that appear in the title. 1.0 when the query is not plain English (cannot judge). */
+    fun relevance(query: String, title: String): Double {
+        if (query.any { it.code > 127 }) return 1.0
+        val q = query.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length > 2 && it !in STOP }.map { stem(it) }
+        if (q.isEmpty()) return 1.0
+        val t = title.lowercase().split(Regex("[^a-z0-9]+")).map { stem(it) }.toSet()
+        if (t.isEmpty() || title.any { it.code > 127 }) return 1.0
+        return q.count { w -> w in t || t.any { x -> x.length > 3 && w.length > 3 && (x.startsWith(w) || w.startsWith(x)) } }.toDouble() / q.size
+    }
+
     fun report(project: Project, kind: String, src: String, items: List<Item>, dl: Int, notes: List<String>, query: String = "", skipIds: Set<String> = emptySet()): String {
         val sb = StringBuilder("source $src, ${items.size} results" + (if (notes.isNotEmpty()) " (" + notes.joinToString("; ") + ")" else "") + "\n")
         var saved = 0
         val credits = File(project.dir, "assets/credits.txt")
         for ((i, it) in items.withIndex()) {
             val line = "[${i + 1}] \"${it.title}\" by ${it.creator}, ${it.license}" + (if (it.w > 0) ", ${it.w}x${it.h}" else "") + (if (it.dur > 0) ", ${"%.1f".format(it.dur)}s" else "")
+            if ((kind == "image" || kind == "video") && src in listOf("wikimedia", "openverse", "loc", "archive", "nasa") && relevance(query, it.title) == 0.0) { sb.append("$line\n    REJECTED (title shares no word with '${query}', not downloaded)\n"); continue }
             val known = it.urls.firstNotNullOfOrNull { u -> if (u.isEmpty()) null else MediaLib.byUrl(u) }
             if (known != null && known.optString("id") in skipIds) continue
             if (known != null && saved < dl && kind in listOf("image", "video", "audio")) {
