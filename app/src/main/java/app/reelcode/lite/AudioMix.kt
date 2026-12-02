@@ -40,7 +40,7 @@ object AudioMix {
                 val kind = clipKind(tr, c)
                 if (kind == "image" || kind == "text" || c.optBoolean("hidden", false)) continue
                 if (type == "video" && !c.optBoolean("hasAudio", false)) continue
-                val vol = c.optDouble("volume", 1.0).coerceIn(0.0, 2.0)
+                val vol = (c.optDouble("volume", 1.0) * tr.optDouble("volume", 1.0).coerceIn(0.0, 2.0)).coerceIn(0.0, 2.0)
                 if (vol <= 0.0) continue
                 val f = File(projectDir, c.optString("src"))
                 if (!f.exists()) continue
