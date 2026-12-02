@@ -67,6 +67,7 @@ object Wiki {
             if (mime == "image/svg+xml" && !Regex("(?i)map|خريطة|diagram").containsMatchIn(title)) continue
             if (bad.containsMatchIn(title)) continue
             val md = ii.optJSONObject("extmetadata")
+            if (Safety.unsafe(title, md?.optJSONObject("Categories")?.optString("value"), md?.optJSONObject("ImageDescription")?.optString("value"))) continue
             fun mv(x: String) = md?.optJSONObject(x)?.optString("value") ?: ""
             val u = ii.optString("thumburl").ifEmpty { ii.optString("url") }
             val ext = if (mime == "image/png" || mime == "image/svg+xml") "png" else "jpg"
