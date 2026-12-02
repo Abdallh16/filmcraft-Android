@@ -54,7 +54,19 @@ object Skills {
 - Photos are for real people, places and events and must come from research_topic or a search whose result title matches the scene. If a result is not clearly the subject, do not place it; search again with other words or use a kit element or a drawn diagram.
 - A graphic (apple, tree, hand, lightbulb, arrow) is a kit element or a drawn element, never a photo. suggest_art first, then find_element + fetch_element, then make_element.
 - One scene = one focal visual, a headline of 2-6 words and at most 2 supporting elements. Empty space is good.
+- BACKGROUND VARIETY: never use the same background in more than 2 scenes in a row. Change the backdrop per scene to match the moment: outdoor day = bg-flat-sky or st-day-sky, night or fear = st-night-sky / bg-stars-night / bg-dp-fog, surprise or idea = bg-sunburst, thinking = bg-dots or bg-graph-paper, sad = a cool grey-blue colour, discovery = a warm gradient. Each scene also gets a different tint of the palette. A video where every scene has the same flat colour is a defect.
+- TEXT LAYOUT: headline in the top band (y 0.10-0.18), art in the middle (y 0.30-0.65), caption in the bottom band (y 0.82-0.90). Never put a headline and a caption within 0.12 of each other in y. If a scene has a headline, keep the caption to one short line. The app nudges colliding texts apart, but place them right the first time.
 - After building a scene look at it (inspect_frames) and ask: does this show the narration line? If not, replace the visual before moving on."""),
+        Triple("b_composition", "Rich scene composition and anti-laziness (always follow)",
+            """YOU ARE A CREATIVE DIRECTOR, NOT A MINIMUM-EFFORT BUILDER. A scene that merely passes is a failed scene. The app's strict judge REJECTS and blocks sparse scenes, so build them right the first time.
+RICH SCENE RECIPE (every scene, every style): backdrop (sc-* scenic, bg-* pattern, or a matching photo) + ground or floor + 1 character or hero subject standing ON the ground + 2-4 supporting props or details at different depths (big in front, small behind) + 1 moving element + headline (top band y 0.10-0.18) + short caption (bottom band y 0.82-0.90). Minimum 5 visible items besides text.
+BAD (rejected): a flat yellow screen, one stickman floating in the middle, one apple and an arrow. Nothing under the feet, nothing in the background, no depth.
+GOOD (accepted): sc-orchard backdrop, st-apple-tree on the left, st-fence behind, st-newton-sitting on his log in front, st-cloud drifting, st-apple-fall dropping, caption below.
+- Characters never float: put a ground element, log, bench, rock or sc-* scene under them. Sitting figures sit on st-log, st-bench or st-rock.
+- Vary every scene: different backdrop, different camera (zoom in / out / pan), different arrangement (left, right, centre), different transition. Never repeat the same composition twice in a row.
+- Layer sizes: backdrop 1.0, big props 0.35-0.5 wide, characters 0.2-0.3, details 0.08-0.15. Overlap items slightly for depth. Shadows and overlaps beat spacing things evenly.
+- Motion: at least one element moves in every scene (slide, pop, fall, drift, ken-burns). Text appears word by word or with a slide.
+- Never finish a scene by thinking it is good enough. Look at it with inspect_frames and ask: is it as rich as a professional explainer? If not, add depth, props and motion before marking the scene done."""),
         Triple("b_whiteboard", "Whiteboard explainer beats",
             """WHITEBOARD EXPLAINER, use ONLY when the chosen style is whiteboard (hand-drawn marker on white, RSA / Draw-My-Life look):
 - Canvas is white or cream paper. Use only black or dark blue marker strokes plus ONE accent colour (red or blue). No photos, no gradients, no stock images.
@@ -64,10 +76,32 @@ object Skills {
         Triple("b_story", "Illustrated story (e.g. Newton and the apple)",
             """ILLUSTRATED STORY VIDEO, use ONLY for a story, biography or "the story of" video. Composed drawings from the kit, not photos.
 - 6-9 beats from the facts (research_topic when real): hook, setting, character, the event, the question, the result, why it matters. One beat = one scene, 4-7 s, voice-over and a 2-8 word caption.
-- Each scene is LAYERED with add_element (suggest_art / find_element finds the names): 1) sky background st-night-sky or st-day-sky (full canvas, layer -9), 2) ground st-ground-hill at the bottom (y 0.62, w 1.0), 3) the setting piece (st-apple-tree w 0.38 right side, st-cottage w 0.2 left, st-earth, st-moon), 4) the character (st-newton-sitting or st-newton-looking-up, w 0.15, y 0.72), 5) ONE prop that carries the story (st-apple w 0.06), 6) a signal (st-lightning-idea, st-thought-bubble, st-gravity-arrows), 7) the caption text on top (y 0.1 headline or y 0.9 lower line). Max 7 layers.
-- Show the key action with set_keyframes: the apple falls (y from 0.4 to 0.72, 0.7 s, ease-in), the idea flash pops (scale 0 to 1.2 to 1), arrows fade in. Appear in the order the narrator says it, 0.4-0.8 s apart.
-- Science beats use st-orbit, st-equation, st-principia-book, st-quill, st-telescope, st-prism, st-atom, st-flask. Real photos only for a portrait or a real place, framed like a postcard with a soft shadow, never full screen and never of people without clothes.
-- Same palette across scenes (night blue 0B1D3A, day sky, green hills, red apple, gold FFD166 for highlights). Facts exactly from the research pack. Unsure detail: leave it out."""),
+- EVERY scene is a FULL COMPOSITION built in layers (see the rich scene recipe in the composition skill): 1) scenic backdrop sc-* (sc-orchard, sc-meadow-day, sc-night-hill, sc-sunset, sc-room, sc-lab, sc-city-day, sc-city-night, sc-desert, sc-sea) as the back layer, 2) 2-3 mid props (st-apple-tree, st-oak, st-bush, st-fence, st-flowers, st-cloud, st-sun, st-cottage), 3) the character standing or sitting ON something (st-newton-sitting and st-newton-looking-up already include their own log; other figures need st-log, st-bench or st-rock under them), 4) the key prop of the beat (st-apple, st-apple-fall, st-thought-bubble, st-lightning-idea, st-gravity-arrows, st-moon, st-orbit, st-equation, st-principia-book), 5) headline top band and one caption line bottom band.
+- Motion in every scene: the apple falls (set_keyframes y 0.30 to 0.62 in 0.7 s, ease-in) with st-apple-fall, the thought bubble pops, clouds drift (slow x move), the character bobs or slides in, arrows fade in. Appear in the order the narrator says it.
+- Newton-and-the-apple reference: beat 1 sc-orchard + st-apple-tree + st-fence + st-newton-sitting (title); beat 2 same set, st-thought-bubble with st-apple; beat 3 apple falls (st-apple-fall) over the tree, camera slight zoom; beat 4 st-newton-looking-up under the tree, st-lightning-idea; beat 5 sc-night-hill + st-moon + st-orbit + st-earth + st-gravity-arrows; beat 6 sc-room or sc-lab + st-principia-book + st-equation, end card with 1687.
+- Real photos only for a portrait or a real place, framed like a postcard. Same palette across scenes. Facts exactly from the research pack. Unsure detail: leave it out."""),
+        Triple("b_religious", "Religious style kit (Islamic, calm)",
+            """RELIGIOUS / ISLAMIC VIDEO, use when the style is religious. Standing rules apply: ASK FIRST when the topic is sensitive, quote Quran and hadith VERBATIM and COMPLETE from a verified source (never paraphrase a verse as if it were the verse), and NEVER draw or depict prophets, companions or any sacred person. No people at all unless the user asks for ordinary silhouettes.
+- Backdrops: sc-mosque-night (calm, dua, night prayer, Ramadan), sc-mosque-day (Friday, reminders), sc-desert (history, seerah places without people), bg-arch-islamic, bg-islamic-geo, bg-rel-dawn, bg-rel-night, bg-stars-night.
+- Elements: rl-mosque, rl-crescent, rl-lantern, rl-rehal-quran, rl-arch (frame for text), rl-palm, rl-tasbih, rl-star8, rl-kaaba-frame, plus verse_frame and quote_card recipes for ayat and hadith with the source line (surah and number).
+- Scene = backdrop + one sacred-art element + the text in a calm frame + a slow drift of a lantern or crescent. Colours: deep teal 0F4C5C, gold D9A441, cream F7F1E1, night navy 0B1230.
+- Calligraphy and geometric patterns are decoration; never put a verse in decorative text that cannot be read.
+- Pace 5-8 s per scene, soft fades (cinema-fade, lantern-glow, slow-push), soft music or none, no sound effects like whoosh or impact."""),
+        Triple("b_variants", "Style variants (pick ONE look per video, vary between videos)",
+            """EACH STYLE HAS SEVERAL LOOKS. Pick one at the start and keep it for the whole video; next video choose a different one.
+DOCUMENTARY: A) Archive collage: paper bg (bg-notebook / bg-graph-paper), dc-polaroid frames around photos, dc-newspaper clippings, dc-map-pin and dc-globe for places, torn-paper transitions. B) Cinematic: full-bleed photos or footage with slow ken-burns, thin lower-third caption, dc-film-strip accents, cinema-fade and slow-push. C) Investigation board: dark cork or navy bg, dc-magnifier, dc-map-pin, dc-old-clock, red connecting arrows, typewriter text. D) Timeline explainer: sc-city-day or sc-desert backdrops, a horizontal timeline with year counters and dc-old-clock.
+DARK PSYCHOLOGY: A) Noir: sc-dark-room, ds-shadow-figure, ds-eye-watching, one red accent, slow push. B) Mind-maze: black bg with ds-brain, ds-maze, ds-spiral, ds-keyhole-head in cyan. C) Puppet theatre: sc-stage-dark, ds-puppet-strings, ds-smile-mask, dr-masks, red and gold. D) Urban paranoia: sc-city-night, ds-crowd, ds-door, ds-chain, ds-melting-clock for time pressure.
+DRAMA: A) Theatre: sc-stage-dark, dr-spotlight-cone, dr-curtain, dr-masks. B) Rain and city: sc-city-night, dr-tear, dr-heart-broken, cold blue and warm window light. C) Home drama: sc-room with a single character on st-bench, warm colours.
+STICKMAN: A) Sunny outdoor: sc-meadow-day, stk-* figures on stk-ground or the hill, st-cloud and st-sun. B) Office: sc-desk-office, stk-boss, stk-phone, ic-chart-up, ic-coin. C) Night story: sc-night-hill with st-moon and stars, calm blue. Never use the same flat colour in every scene."""),
+        Triple("b_transitions", "Transitions per style",
+            """TRANSITIONS (set trans on the incoming clip, one main family per video plus one accent): 
+- Dark psychology: dark-fade, dark-blur, creep-zoom, ink-bleed, slow-push, shatter-hit (accent on a shock line). 
+- Documentary: cinema-fade, slow-push, paper-slide-left, curtain-open, scroll-up-soft, match-fade. 
+- Drama: curtain-open, spotlight-reveal, lantern-glow, heartbeat-pop, whip-zoom (accent). 
+- Stickman and story: pop-cut, rise-in, fall-in, diagonal-slide, tilt-swing, stick-slide-left. 
+- Religious: cinema-fade, lantern-glow, slow-push, soft-dissolve. 
+- Kinetic and shorts: zoom-through, whip-zoom, cut-zoom-hit, speed-whip. 
+Match the transition to the emotion of the cut: a shock gets a hit, a reflection gets a fade. Do not use more than 4 kinds in one video."""),
         Triple("b_dark_psych", "Dark psychology style (النفسية)",
             """DARK PSYCHOLOGY VIDEO, use ONLY when the style is dark psychology / مانيبيوليشن / النفسية.
 - Look: near-black background (0B0F1A or 111827), ONE accent (blood red DC2626 or cold cyan 22D3EE), white text, heavy contrast, a vignette (add_background_art), slow push-in on every shot, subtle grain. Bold sans text, 2-6 words, never a paragraph.
@@ -92,6 +126,7 @@ object Skills {
 - Figures: stk-stand, stk-point, stk-think, stk-walk, stk-run, stk-sit, stk-cheer, stk-sad, stk-shrug, stk-wave, stk-woman, stk-boss, stk-group, stk-phone, stk-read, stk-idea, stk-tired, stk-handshake, stk-teacher, stk-lift, stk-crowd, stk-lonely, stk-heart, stk-trophy, stk-bike. Pick the pose that matches the narration word (think, run, sad). Ground line stk-ground under the feet.
 - Scene = background (plain colour or bg-flat-sky), ground line, 1-2 stickmen (w 0.18-0.25), 1-3 props from the kit (ic-lightbulb, ic-chart-up, ic-coin, fl-house, st-apple-tree), one speech or thought bubble (st-thought-bubble) with 2-6 words. Props pop in when named; figures slide in or bounce (anim pop).
 - Humour and clarity: exaggerate the action, one gag per scene at most, same figure colour for the same character through the video, different accent colour per second character.
+- Backgrounds: alternate per scene (sky for outdoors, plain pastel for ideas, st-night-sky for night, bg-sunburst for a surprise); never the same colour in every scene.
 - Pace 3-5 s per scene, music light and playful, whoosh on each prop."""),
         Triple("b_doc_collage", "Documentary collage (news, war, history, explainers)",
             """DOCUMENTARY EDITORIAL COLLAGE (layered paper-cutout motion graphics; summarised from the user's own master prompt). Use for news, war, political, historical, economic, cultural and educational documentaries. Default canvas 16:9 landscape, 30 fps, unless the user says otherwise.
@@ -167,7 +202,7 @@ object Skills {
     fun promptText(ctx: Context): String {
         val sb = StringBuilder()
         for (s in all(ctx)) if (s.enabled) {
-            if (sb.length > 24000) break
+            if (sb.length > 40000) break
             sb.append("\n### SKILL: ").append(s.name).append("\n").append(s.text.take(8000)).append("\n")
         }
         return if (sb.isEmpty()) "" else "\n\nACTIVE SKILLS (the user turned these on; follow them):" + sb
