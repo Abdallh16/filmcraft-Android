@@ -343,7 +343,7 @@ class Compositor(private val projectDir: File) {
         return bmp!!
     }
 
-    private fun parseColor(s: String?, d: Int): Int = try { if (s.isNullOrBlank()) d else Color.parseColor(s.trim()) } catch (_: Throwable) { d }
+    private fun parseColor(s: String?, d: Int): Int = try { if (s.isNullOrBlank()) d else Colors.parse(s.trim()) } catch (_: Throwable) { d }
 
     /** Text with optional per-word colours: hl = index of the highlighted word, *word* markup = emphasis colour, upper = uppercase. */
     private fun styledText(c: JSONObject, hlCol: Int, emCol: Int): CharSequence {
