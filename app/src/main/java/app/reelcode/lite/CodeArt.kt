@@ -42,10 +42,10 @@ object CodeArt {
         preflight(code)?.let { return Out(false, "error: $it") }
         val res = arrayOfNulls<Out>(1)
         val th = Thread { res[0] = try { convertInner(project, code, wPx, hPx, animated, durSec, fpsIn) } catch (e: Throwable) { Out(false, "error: ${if (e is OutOfMemoryError) "not enough memory, use a smaller size" else (e.message ?: e.javaClass.simpleName)}") } }
-        th.isDaemon = true; th.start()
+        th.isDaemon = true; th.priority = Thread.MIN_PRIORITY; th.start()
         val limitMs = if (animated) 60_000L else 30_000L
         th.join(limitMs)
-        if (th.isAlive) { try { th.interrupt() } catch (_: Throwable) {}; DebugLog.log("CodeArt convert timed out after $limitMs ms"); return Out(false, "error: rendering took longer than ${limitMs / 1000} s and was stopped. The code is too heavy for this phone: use a smaller size, fewer shapes, no big blur filters.") }
+        if (th.isAlive) { try { th.interrupt() } catch (_: Throwable) {}; try { DebugLog.log("CodeArt stuck at: " + th.stackTrace.take(14).joinToString(" < ")) } catch (_: Throwable) {}; DebugLog.log("CodeArt convert timed out after $limitMs ms"); return Out(false, "error: rendering took longer than ${limitMs / 1000} s and was stopped. The code is too heavy for this phone: use a smaller size, fewer shapes, no big blur filters.") }
         return res[0] ?: Out(false, "error: render produced nothing")
     }
 
@@ -55,6 +55,7 @@ object CodeArt {
         val t = code.trim()
         if (t.isEmpty()) return Out(false, "error: empty code")
         val stamp = (System.currentTimeMillis() % 1000000).toString()
+        DebugLog.log("CodeArt convert: ${code.length} chars, animated=$animated, size ${wPx}x$hPx, start=${t.take(40).replace('\n', ' ')}")
         val isSvg = t.startsWith("<svg") || (t.startsWith("<?xml") && t.contains("<svg"))
         if (isSvg && !animated) {
             val rel = "assets/code_$stamp.png"; val f = project.resolve(rel) ?: return Out(false, "error: bad path"); f.parentFile?.mkdirs()
@@ -83,8 +84,17 @@ object CodeArt {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun renderHtml(html: String, w: Int, h: Int, frames: Int, fps: Int, dir: File, done: (String?) -> Unit) {
-        val wv = WebView(Session.app)
+        val t0 = System.currentTimeMillis()
+        DebugLog.log("CodeArt html: creating WebView ${w}x$h frames=$frames")
+        val wv = WebView(Session.ui ?: Session.app)
+        DebugLog.log("CodeArt html: WebView created in ${System.currentTimeMillis() - t0} ms")
         activeWv = wv
+        // attached (off-screen) WebViews render reliably; a detached one can block the UI thread in draw() on some phones
+        var host: android.view.ViewGroup? = null
+        try {
+            host = Session.ui?.window?.decorView as? android.view.ViewGroup
+            if (host != null) { wv.translationX = -30000f; host.addView(wv, android.view.ViewGroup.LayoutParams(w, h)) }
+        } catch (e: Throwable) { host = null; DebugLog.log("CodeArt html: attach failed ${e.message}") }
         wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         wv.setBackgroundColor(0)
         wv.settings.javaScriptEnabled = true
@@ -94,11 +104,13 @@ object CodeArt {
         wv.layout(0, 0, w, h)
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         var i = 0
-        fun finish(e: String?) { try { wv.destroy() } catch (_: Throwable) {}; try { bmp.recycle() } catch (_: Throwable) {}; done(e) }
+        fun finish(e: String?) { DebugLog.log("CodeArt html: finished in ${System.currentTimeMillis() - t0} ms err=$e"); try { host?.removeView(wv) } catch (_: Throwable) {}; try { wv.destroy() } catch (_: Throwable) {}; try { bmp.recycle() } catch (_: Throwable) {}; done(e) }
         fun step() {
             try {
                 bmp.eraseColor(0)
+                val td = System.currentTimeMillis()
                 wv.draw(Canvas(bmp))
+                DebugLog.log("CodeArt html: frame ${i + 1} drawn in ${System.currentTimeMillis() - td} ms")
                 val name = if (frames == 1) "f0001.png" else String.format(Locale.US, "f%04d.png", i + 1)
                 File(dir, name).outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 i++
