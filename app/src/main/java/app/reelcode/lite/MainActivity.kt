@@ -1495,7 +1495,13 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             "8 ARABIC: wrong direction, unjoined or reversed letters, missing glyph boxes.\n" +
             "9 STYLE: inconsistent palette, fonts, title position; weak hierarchy.\n" +
             "10 ESCAPES: any visible backslash, a literal \\n, raw markup, braces like {title} or placeholder text on screen is a HIGH defect. Name the scene and the text.\n" +
-            "Answer in this exact format, max 170 words: one line per finding 'F<frame> | <clip id or area> | <check name> | HIGH or LOW | <what is wrong> | <exact fix: which property to set, to what value>'. HIGH = unreadable, cut off, fake or broken. If a check passes write nothing for it. If there are no findings write exactly 'OK: all 9 checks passed' and name the frames you looked at. " + (if (focus.isNotEmpty()) "Extra focus: $focus" else "")))
+            "11 SPARSE (always HIGH): a scene with fewer than 5 visible items besides text, or large empty areas, or one or two small elements lost on a plain background. A professional explainer frame is full: backdrop, ground, subject, supporting props, depth.\n" +
+            "12 FLOATING (always HIGH): any character or object hovering with nothing under it, not standing or sitting on a ground, floor, log, bench or surface.\n" +
+            "13 FLAT BACKGROUND (always HIGH): one plain colour or a bare gradient behind the scene with no scenery, pattern or texture.\n" +
+            "14 CRUDE ART (HIGH): shapes that look like placeholders (plain circles for a tree, a blob for an apple), wrong proportions, items that do not match the idea of the scene.\n" +
+            "15 TITLE/CAPTION COLLISION (always HIGH): two texts touching, overlapping or closer than one line height.\n" +
+            "Be a harsh art director: never praise, never say 'good enough'. The last line must be 'VERDICT: PASS' only if there is no HIGH finding, otherwise 'VERDICT: REJECT, rebuild the scene'.\n" +
+            "Answer in this exact format, max 230 words: one line per finding 'F<frame> | <clip id or area> | <check name> | HIGH or LOW | <what is wrong> | <exact fix: which property to set, to what value>'. HIGH = unreadable, cut off, fake or broken. If a check passes write nothing for it. If there are no findings write exactly 'OK: all 9 checks passed' and name the frames you looked at. " + (if (focus.isNotEmpty()) "Extra focus: $focus" else "")))
         var got = 0
         for (t in ts) {
             val latch = CountDownLatch(1)
@@ -1518,7 +1524,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             if (code !in 200..299) { DebugLog.log("vision HTTP $code ${text.take(200)}"); "error: vision model HTTP $code (${text.take(160)}). Not blocking: continue with check_timeline." }
             else {
                 val msg = JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message")
-                "vision review of $got frame(s) (the vision model DID run): " + msg.optString("content").trim().take(1500) + "\nNOW: act on EVERY finding (HIGH first) with tool calls using the suggested fix: update_clip colour/size/position, add a dark overlay shape (opacity 0.45) under text, move text into the safe area, replace a fake or wrong image by a real one via wiki_images / search_media, delete empty clutter. Text must be its own text clip, never typed into a shape. If you disagree with a finding, say why in your reply. Then call inspect_frames again on the same times; repeat until OK (max 3 rounds). In your final reply tell the user what vision found and what you changed."
+                "vision review of $got frame(s) (the vision model DID run): " + msg.optString("content").trim().take(1500) + "\nIf the verdict is REJECT you MUST rebuild the scene before moving on: do not mark it done. NOW: act on EVERY finding (HIGH first) with tool calls using the suggested fix: update_clip colour/size/position, add a dark overlay shape (opacity 0.45) under text, move text into the safe area, replace a fake or wrong image by a real one via wiki_images / search_media, delete empty clutter. Text must be its own text clip, never typed into a shape. If you disagree with a finding, say why in your reply. Then call inspect_frames again on the same times; repeat until OK (max 3 rounds). In your final reply tell the user what vision found and what you changed."
             }
         } catch (e: Throwable) { "error: vision call failed (${e.javaClass.simpleName}: ${e.message}). Not blocking: continue with check_timeline." }
     }
