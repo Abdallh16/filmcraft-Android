@@ -113,6 +113,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     // ---------------------------------------------------------------- lifecycle
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        try { Safety.cleanupPublic(applicationContext) } catch (_: Throwable) {}
         CrashLog.install(this)
         Session.init(this, this)
         prefs = Session.prefs
