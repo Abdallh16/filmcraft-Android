@@ -48,6 +48,26 @@ object Skills {
 - Long videos: plan_style, plan_scenes, then delegate scene_builder sub-agents (2 at a time) and finish with a qa_reviewer."""),
         Triple("b_captions", "Caption styles",
             """CAPTIONS: use add_captions with a style preset. hormozi = 2 big words, yellow current word. tiktok = 4 words, cyan current word. word-pop = one huge word at a time. karaoke = boxed line with highlighted current word. minimal = small lower line. boxed, neon, gradient, outline, retro, typewriter, kinetic, highlight (*word* markup in text gets emphColor). Pick the style that matches the video mood, keep 1-5 words per group for fast videos, a full line for calm ones. For Arabic the app centres text and uses Cairo. Change look later with restyle_captions (id from add_captions)."""),
+        Triple("b_contract", "Scene contract and graphics rules (always follow)",
+            """SCENE CONTRACT (the rule that separates good videos from random ones):
+- Plan first. Every scene in save_plan has ONE idea (idea), the asset kind (photo, footage, kit, diagram, drawn, text) and exact English search words (query). Write the idea from the narration, not from what the search happens to return.
+- Photos are for real people, places and events and must come from research_topic or a search whose result title matches the scene. If a result is not clearly the subject, do not place it; search again with other words or use a kit element or a drawn diagram.
+- A graphic (apple, tree, hand, lightbulb, arrow) is a kit element or a drawn element, never a photo. suggest_art first, then find_element + fetch_element, then make_element.
+- One scene = one focal visual, a headline of 2-6 words and at most 2 supporting elements. Empty space is good.
+- After building a scene look at it (inspect_frames) and ask: does this show the narration line? If not, replace the visual before moving on."""),
+        Triple("b_whiteboard", "Whiteboard explainer beats",
+            """WHITEBOARD EXPLAINER, use ONLY when the chosen style is whiteboard (hand-drawn marker on white, RSA / Draw-My-Life look):
+- Canvas is white or cream paper. Use only black or dark blue marker strokes plus ONE accent colour (red or blue). No photos, no gradients, no stock images.
+- Every scene: a drawn picture made of 2-5 simple kit elements (stickmen, objects, arrows, boxes) placed in the left or right two thirds, and 2-6 handwritten words beside it. Elements appear one at a time in the order the narrator mentions them, 0.5-1.2 s apart (anim draw or pop), the previous ones stay.
+- A concept is drawn as a small story: cause then effect with an arrow between (person > idea bulb > result chart). Use suggest_art for each noun; if the kit has nothing, make_element a SIMPLE shape drawing (circles, lines, rounded rects), never a detailed realistic SVG.
+- Transitions: wipe or slide, never fancy. Keep a calm 5-8 s per scene. End with a one-line takeaway in the accent colour."""),
+        Triple("b_story", "Illustrated story (e.g. Newton and the apple)",
+            """ILLUSTRATED STORY VIDEO, use ONLY for a story or biography video (tells a short true or classic story with composed drawings):
+- Write 6-9 beats from the facts (research_topic when it is real history): setting, character, event, the question it raised, the result, why it matters. One beat = one scene of 4-7 s.
+- Compose each scene from layers, not one picture: sky or paper background, ground line, a tree or building, the character as a simple figure, ONE prop that carries the story (the apple), then the caption. Name the parts in the plan (e.g. tree, apple, man sitting, sun, stars).
+- Show the key action with motion: the apple falls (keyframes y, ease in, 0.6 s), the character looks up, an idea bulb pops, a diagram arrow appears. Use real photos only for the portrait or the place (Woolsthorpe Manor, Principia page) and frame them like a postcard with a soft shadow, never full screen.
+- Facts exactly from the research pack (names, years). If you are unsure of a detail, leave it out. Keep the narration simple and warm.
+- Colour: one palette for all scenes (warm paper, deep blue night sky, green hill, red apple). Hand-drawn feel: slightly rotated labels, marker font."""),
         Triple("b_doc_collage", "Documentary collage (news, war, history, explainers)",
             """DOCUMENTARY EDITORIAL COLLAGE (layered paper-cutout motion graphics; summarised from the user's own master prompt). Use for news, war, political, historical, economic, cultural and educational documentaries. Default canvas 16:9 landscape, 30 fps, unless the user says otherwise.
 - Voice-over drives everything: if a voice-over or timed transcript exists, time every card to the spoken word (import_transcript). Without it, use estimated timings and say so; never claim final sync. Never cut or alter the voice. Do not add an intro or outro nobody asked for.
