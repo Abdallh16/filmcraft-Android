@@ -105,7 +105,7 @@ class AudioPreview(private val projectDir: File, private val handler: Handler) {
                 if (!f.exists()) continue
                 val delay = Math.max(0.0, start - t0)
                 val offMs = ((Math.max(0.0, t0 - start) + c.optDouble("in", 0.0)) * 1000).toInt()
-                val vol = c.optDouble("volume", 1.0).toFloat().coerceIn(0f, 1f)
+                val vol = (c.optDouble("volume", 1.0) * tr.optDouble("volume", 1.0)).toFloat().coerceIn(0f, 1f)
                 val mp = MediaPlayer()
                 try {
                     mp.setDataSource(f.absolutePath)
