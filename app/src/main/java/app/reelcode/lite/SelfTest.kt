@@ -18,7 +18,12 @@ object SelfTest {
     private const val H = 960
     private const val DUR = 8.0
 
+    /** Everything runs off the UI thread: the HTML check needs the main thread free (it renders in a WebView posted there). */
     fun run(onDone: (String) -> Unit) {
+        Thread { try { runInner { r -> Session.main.post { onDone(r) } } } catch (e: Throwable) { Session.main.post { onDone("\u274C self-test crashed: ${e.javaClass.simpleName}: ${e.message}") } } }.also { it.isDaemon = true }.start()
+    }
+
+    private fun runInner(onDone: (String) -> Unit) {
         val app = Session.app
         val t0 = System.currentTimeMillis()
         val log = StringBuilder()
