@@ -251,6 +251,14 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
     }
 
     // ------------------------------------------------------------ plan (storyboard lives in state, not in chat tokens)
+    private fun sceneWindow(p: JSONObject, n: Int): Pair<Double, Double>? {
+        val sc = p.optJSONArray("scenes") ?: return null; var t = 0.0
+        for (i in 0 until sc.length()) { val o = sc.getJSONObject(i); val st = if (o.has("start")) o.optDouble("start") else t; val d = o.optDouble("dur", 4.0); if (o.optInt("n", i + 1) == n) return if (o.optString("asset").lowercase().trim() in listOf("text", "diagram", "photo", "footage")) null else st to (st + d); t = st + d }
+        return null
+    }
+    private var inspectCount = 0
+    private var inspectAtDone = 0
+    private var lastVerdictReject = false
     private fun plan(): JSONObject? = try { if (planFile.exists()) JSONObject(planFile.readText()) else null } catch (_: Throwable) { null }
 
 
@@ -978,7 +986,8 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         if ((name.startsWith("add_") || name in BUILD_TOOLS || name == "svg_template") && name != "add_credits" && mediaPending()) return "error: the photos are waiting for the user's approval. Do not build. End your turn with a short message asking him to pick the photos in the app."
         if (name == "review_video") reviewedTurn = turnSeq
         if (name == "render_video" && reviewedTurn != turnSeq && Session.tl.duration() > 25.0) return "error: run review_video first (whole-video review of flow, pacing and consistency), fix what it finds, then render."
-        if ((name == "render_video" || name == "merge_scenes")) { val chk = try { host.exec("check_timeline", JSONObject()) } catch (_: Throwable) { "" }; if (chk.contains("BLOCKING")) return "error: blocked until fixed:\n" + chk.take(1800) }
+        if ((name == "render_video" || name == "merge_scenes")) { val chk = try { host.exec("check_timeline", JSONObject()) } catch (_: Throwable) { "" }; if (chk.contains("BLOCKING")) return "error: blocked until fixed:\n" + chk.take(1800) 
+            if (name == "render_video") { val pl = plan(); val scs = pl?.optJSONArray("scenes"); if (scs != null) { val rej = ArrayList<String>(); for (i in 0 until scs.length()) { val w = sceneWindow(pl, scs.getJSONObject(i).optInt("n", i + 1)) ?: continue; val r = try { host.exec("scene_check", JSONObject().put("start", w.first).put("end", w.second)) } catch (_: Throwable) { "ok" }; if (r.startsWith("REJECTED")) rej.add("scene ${scs.getJSONObject(i).optInt("n", i + 1)}: " + r.substringAfter("\n")) }; if (rej.isNotEmpty()) return "error: render blocked, these scenes are too weak (sparse, floating or empty):\n" + rej.joinToString("\n").take(1800) } } }
         return try {
             when (name) {
                 "save_plan" -> {
@@ -1004,9 +1013,14 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     val sc = p.optJSONArray("scenes") ?: return "error: plan has no scenes"
                     val nn = args.optInt("n", -1)
                     var hit = false
+                    if (args.optString("status", "done") == "done") {
+                        if (sceneWindow(p, nn) != null && inspectCount == inspectAtDone) return "REJECTED: you have not looked at this scene. Call inspect_frames on 2 times inside scene $nn first (the vision judge is mandatory), fix every finding, then mark it done."
+                        if (lastVerdictReject) return "REJECTED: the vision judge's last verdict was REJECT. Rebuild scene $nn (add backdrop, ground, props, motion; fix collisions), call inspect_frames again, and only mark it done when the verdict is PASS."
+                    }
+                    if (args.optString("status", "done") == "done") { val w = sceneWindow(p, nn); if (w != null) { val r = try { host.exec("scene_check", JSONObject().put("start", w.first).put("end", w.second)) } catch (_: Throwable) { "ok" }; if (r.startsWith("REJECTED")) return r + "\nThen run inspect_frames on this scene and look for anything weak before marking it done again." } }
                     for (i in 0 until sc.length()) { val o = sc.getJSONObject(i); if (o.optInt("n", i + 1) == nn) { o.put("status", args.optString("status", "done")); if (args.has("note")) o.put("note", args.optString("note")); hit = true } }
                     if (!hit) return "error: no scene $nn"
-                    planFile.writeText(p.toString())
+                    planFile.writeText(p.toString()); if (args.optString("status", "done") == "done") inspectAtDone = inspectCount
                     val left = pendingScenes()
                     if (left.isEmpty()) "ok: all scenes done. Now run check_timeline and fix its review list." else "ok: scene $nn updated. Still to build: ${left.joinToString(",")}"
                 }
@@ -1350,7 +1364,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                 }
                 "review_video", "get_timeline", "set_canvas", "add_track", "update_clip", "delete_clip", "check_timeline", "render_video", "set_keyframes", "split_clip", "duplicate_clip", "set_font", "ripple_delete", "inspect_frames", "plan_scenes", "set_scene", "merge_scenes", "copy_keyframes", "clip_info", "freeze_frame", "delete_by_cap" -> {
                     if (name == "render_video") host.say("\uD83C\uDFAC render...")
-                    if (name == "inspect_frames") { host.say("\uD83D\uDC41 vision: looking at the frames..."); val r = host.exec(name, args); host.say("\uD83D\uDC41 " + r.substringBefore("\nNOW:").take(500)); r }
+                    if (name == "inspect_frames") { host.say("\uD83D\uDC41 vision: looking at the frames..."); val r = host.exec(name, args); inspectCount++; if (!r.startsWith("error")) lastVerdictReject = r.contains("VERDICT: REJECT", true); host.say("\uD83D\uDC41 " + r.substringBefore("\nNOW:").take(500)); r }
                     else host.exec(name, args) + (if (name == "review_video" || name == "check_timeline") Styles.lint(project.dir.parentFile, Session.tl.root) else "")
                 }
                 else -> "error: unknown tool $name"
