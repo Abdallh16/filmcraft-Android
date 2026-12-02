@@ -19,12 +19,39 @@ import java.util.concurrent.TimeUnit
 object CodeArt {
     const val MAX_FRAMES = 60
     const val MAX_ANIM_SIDE = 540
-    const val MAX_STILL_SIDE = 1600
+    const val MAX_STILL_SIDE = 1280
 
     class Out(val ok: Boolean, val message: String, val dirRel: String = "", val frames: Int = 0, val fps: Double = 0.0, val w: Int = 0, val h: Int = 0, val still: Boolean = true)
 
     /** SVG, HTML or GIF path. Writes into the project assets and returns what to place. */
+    /** Why a piece of code would hang or exhaust the phone, or null when it looks fine. Checked before any rendering. */
+    fun preflight(code: String): String? {
+        if (code.length > 400_000) return "the code is too big (${code.length / 1000} KB). Keep it under 400 KB."
+        if (Regex("<use\\b").findAll(code).count() > 300) return "too many <use> references (over 300). Simplify the drawing."
+        val blur = Regex("stdDeviation\\s*=\\s*[\"']([0-9.]+)").findAll(code).mapNotNull { it.groupValues[1].toDoubleOrNull() }.maxOrNull() ?: 0.0
+        if (blur > 40) return "a blur filter is too strong (stdDeviation $blur). Use 20 or less."
+        if (Regex("<(filter|mask|pattern)\\b").findAll(code).count() > 25) return "too many filters, masks or patterns (over 25). Simplify."
+        var depth = 0; var maxD = 0
+        for (m in Regex("<(/?)([a-zA-Z][a-zA-Z0-9]*)[^>]*?(/?)>").findAll(code)) { if (m.groupValues[3] == "/") continue; if (m.groupValues[1] == "/") depth-- else { depth++; if (depth > maxD) maxD = depth } }
+        if (maxD > 80) return "the markup is nested too deep ($maxD levels)."
+        return null
+    }
+
+    /** Runs the conversion on its own thread with a hard time limit so a bad file gives a clear error instead of a stuck screen. */
     fun convert(project: Project, code: String, wPx: Int, hPx: Int, animated: Boolean, durSec: Double, fpsIn: Int): Out {
+        preflight(code)?.let { return Out(false, "error: $it") }
+        val res = arrayOfNulls<Out>(1)
+        val th = Thread { res[0] = try { convertInner(project, code, wPx, hPx, animated, durSec, fpsIn) } catch (e: Throwable) { Out(false, "error: ${if (e is OutOfMemoryError) "not enough memory, use a smaller size" else (e.message ?: e.javaClass.simpleName)}") } }
+        th.isDaemon = true; th.start()
+        val limitMs = if (animated) 60_000L else 30_000L
+        th.join(limitMs)
+        if (th.isAlive) { try { th.interrupt() } catch (_: Throwable) {}; DebugLog.log("CodeArt convert timed out after $limitMs ms"); return Out(false, "error: rendering took longer than ${limitMs / 1000} s and was stopped. The code is too heavy for this phone: use a smaller size, fewer shapes, no big blur filters.") }
+        return res[0] ?: Out(false, "error: render produced nothing")
+    }
+
+    private fun convertInner(project: Project, code: String, wPx0: Int, hPx0: Int, animated: Boolean, durSec: Double, fpsIn: Int): Out {
+        var wPx = wPx0; var hPx = hPx0
+        if (wPx.toLong() * hPx > 1_500_000L) { val k = Math.sqrt(1_500_000.0 / (wPx.toLong() * hPx)); wPx = Math.max(16, (wPx * k).toInt()); hPx = Math.max(16, (hPx * k).toInt()) }
         val t = code.trim()
         if (t.isEmpty()) return Out(false, "error: empty code")
         val stamp = (System.currentTimeMillis() % 1000000).toString()
@@ -47,14 +74,17 @@ object CodeArt {
         Session.main.post {
             try { renderHtml(html, w, h, frames, fps, dir) { e -> err = e; latch.countDown() } } catch (e: Throwable) { err = "WebView failed: ${e.message}"; latch.countDown() }
         }
-        if (!latch.await(25 + frames * 2L, TimeUnit.SECONDS)) return Out(false, "error: HTML render timed out")
+        if (!latch.await(20 + frames * 2L, TimeUnit.SECONDS)) { Session.main.post { try { activeWv?.destroy() } catch (_: Throwable) {}; activeWv = null }; return Out(false, "error: HTML render timed out (the phone's WebView is slow or the page is too heavy). Try SVG instead of HTML, or a smaller size.") }
         err?.let { return Out(false, "error: $it") }
         return Out(true, "ok", dirRel, frames, fps.toDouble(), w, h, frames == 1)
     }
 
+    @Volatile private var activeWv: WebView? = null
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun renderHtml(html: String, w: Int, h: Int, frames: Int, fps: Int, dir: File, done: (String?) -> Unit) {
         val wv = WebView(Session.app)
+        activeWv = wv
         wv.setLayerType(View.LAYER_TYPE_SOFTWARE, null)
         wv.setBackgroundColor(0)
         wv.settings.javaScriptEnabled = true
@@ -78,6 +108,7 @@ object CodeArt {
                 wv.postDelayed({ step() }, 90)
             } catch (e: Throwable) { finish("frame $i failed: ${e.message}") }
         }
+        wv.settings.javaScriptCanOpenWindowsAutomatically = false
         wv.webViewClient = object : WebViewClient() {
             override fun onPageFinished(v: WebView?, url: String?) {
                 v?.evaluateJavascript("try{document.getAnimations().forEach(function(a){a.pause();a.currentTime=0});}catch(e){}", null)
