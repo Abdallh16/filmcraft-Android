@@ -439,7 +439,7 @@ QUALITY GATES: check_timeline must show no BLOCKING issue before render_video. A
         a.put(fn("save_plan", "Save the storyboard ONCE before building anything bigger than a trivial edit. Keep every field a short phrase. The plan is stored by the app and shown to you every turn, so never write plans in your thinking or chat.",
             JSONObject().put("title", s("video title")).put("style", s("look and feel, tone, length"))
                 .put("palette", sarr("4-5 hex colours: background, surface, accent, text, highlight"))
-                .put("scenes", arr("[{n, title, dur (seconds), visual (what is on screen, which graphics/images), text (on-screen words), motion (entrances, transitions), sound}]")), listOf("title", "scenes")))
+                .put("scenes", arr("[{n, title, dur (seconds), idea (the ONE visual idea in a phrase, e.g. apple falls on Newton), asset (photo | footage | kit | diagram | drawn | text), query (2-5 English words to search for the photo, footage or kit element; required unless asset is diagram, drawn or text), visual (what is on screen, which graphics/images), text (on-screen words), motion (entrances, transitions), sound}]")), listOf("title", "scenes")))
         a.put(fn("update_plan", "Mark a scene done (after you built it) or change it.", JSONObject().put("n", n("scene number")).put("status", s("done or todo")).put("note", s("optional short note")), listOf("n", "status")))
         a.put(fn("get_timeline", "Return the current timeline JSON (canvas, tracks, clips with ids).", JSONObject(), emptyList()))
         a.put(fn("list_files", "List project files (media the user added or downloaded) with sizes.", JSONObject(), emptyList()))
@@ -985,6 +985,14 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     val sc = args.optJSONArray("scenes") ?: return "error: scenes must be an array"
                     if (sc.length() == 0) return "error: no scenes"
                     var total = 0.0
+                    val bad = ArrayList<String>()
+                    for (i in 0 until sc.length()) { val o = sc.optJSONObject(i) ?: continue
+                        val asset = o.optString("asset").lowercase().trim(); val nn0 = o.optInt("n", i + 1)
+                        if (o.optString("idea").isBlank()) bad.add("scene $nn0: idea missing")
+                        if (asset !in listOf("photo", "footage", "kit", "diagram", "drawn", "text")) bad.add("scene $nn0: asset must be photo, footage, kit, diagram, drawn or text")
+                        else if (asset in listOf("photo", "footage", "kit") && o.optString("query").isBlank()) bad.add("scene $nn0: query missing (2-5 English words)")
+                    }
+                    if (bad.isNotEmpty()) return "error: the plan needs a SCENE CONTRACT. Fix and call save_plan again: " + bad.take(8).joinToString("; ") + ". Each scene = one visual idea, the kind of asset it uses, and the exact search words. A graphic is never a random photo."
                     for (i in 0 until sc.length()) { val o = sc.optJSONObject(i) ?: continue; if (!o.has("n")) o.put("n", i + 1); if (!o.has("status")) o.put("status", "todo"); total += o.optDouble("dur", 0.0) }
                     planFile.writeText(args.toString())
                     planTurn = turnSeq
