@@ -456,6 +456,10 @@ QUALITY GATES: check_timeline must show no BLOCKING issue before render_video. A
         a.put(fn("add_credits", "Add a short credits card at the end of the video listing the sources and licences saved in assets/credits.txt (photos, Wikipedia text, Quran text). Use for documentaries and any video with attribution-required media.", JSONObject().put("dur", n("seconds, default 4")).put("color", s("text hex, default #F8FAFC")).put("bg", s("background hex, default #0F172A")), emptyList()))
         a.put(fn("research_topic", "BUILT-IN RESEARCH for documentaries, history, news, places, people and any real-photo request. Runs Wikipedia search, reads the best article, downloads 6-8 real photos from it plus map/photo searches (Commons, Library of Congress, archive.org), and returns a fact outline with the saved files and licences. Call it FIRST, then propose_media, then build only from approved files.", JSONObject().put("topic", s("the subject, e.g. October War 1973")).put("lang", s("ar or en (default en; Arabic topics: ar, then also try en)")).put("extra", s("optional extra search words in English for photos")), listOf("topic")))
         a.put(fn("propose_media", "Show the user the fetched real photos in a grid so he can untick wrong ones BEFORE building. Call after research_topic / wiki_images / search_media, then STOP and wait for his approval; rejected files are deleted.", JSONObject(), emptyList()))
+        a.put(fn("suggest_art", "Find the best drawings for a line of the script. line = the sentence (Arabic or English). kit = whiteboard (wb-*), explainer (hd-*) or all. Returns up to 8 element names ranked by meaning; use the first that fits and do not repeat the same one on consecutive scenes.", JSONObject().put("line", s("the script line or the idea")).put("kit", s("whiteboard|explainer|all")).put("count", n("max results, default 8")), listOf("line")))
+        a.put(fn("make_element", "CREATE a new catalog element yourself when the bundled ones do not have what the line needs (a hand, a pen, a specific object). svg = complete <svg> with a viewBox, plain vector shapes only; use {c1} for the main ink and {c2} for the accent fill so the style can recolour it. Draw a RECOGNISABLE object: simple clean silhouette plus 1-2 detail strokes, consistent stroke width, centred in the viewBox, nothing cut off. Quality-gated: the app renders it and rejects empty, solid-block or broken drawings (fix and retry). Saved permanently under name; use it with add_element. Prefer kit elements first (suggest_art); use this for what is missing. In the whiteboard kit keep the marker look: stroke-width ~3.4 on a 100x100 box, round caps, fill {c2} at fill-opacity .38.", JSONObject().put("name", s("letters, digits, - _ (max 40); start whiteboard ones with wb-")).put("svg", s("complete svg markup")).put("tags", s("english keywords for suggest_art, space separated")).put("width", n("default width as a fraction of the canvas, 0.05-1, default 0.2")), listOf("name", "svg")))
+        a.put(fn("find_element", "Search the internet (Wikimedia Commons, free licences) for a vector drawing of anything: hand, pen, laptop... Returns candidate SVG urls; then call fetch_element with the best one. Use when make_element would be too crude.", JSONObject().put("query", s("what to find, in English, e.g. 'hand pointing icon'")).put("count", n("1-8")), listOf("query")))
+        a.put(fn("fetch_element", "Download a drawing from a url found with find_element (svg is quality-checked and recoloured placeholders are added when missing; png/jpg/webp become an image element) and save it in the catalog under name. Then use add_element. Credit: Wikimedia Commons files are free-licence; the source url is stored in the tags.", JSONObject().put("url", s("https url of an .svg/.png file")).put("name", s("letters, digits, - _ (max 40)")).put("tags", s("english keywords")).put("width", n("fraction of canvas, default 0.2")), listOf("url", "name")))
         a.put(fn("choose_style", "STYLE FIRST: pick the video style for this project before building. style = ${Styles.ALL.joinToString("|") { it.id }}|auto (auto picks from topic). Returns the style kit: palette, fonts, backgrounds, recipes, transitions, caption style, look, music mood and the style's directing rules. Videos must not all look alike: the app remembers the last styles and varies palette and backgrounds. If the user named a style use it; if the topic is ambiguous or sensitive (religion) ask first. Call once at the start, then follow the kit.", JSONObject().put("style", s("style id or auto")).put("topic", s("the video topic or script in one or two lines")).put("seed", n("optional number to vary the palette")), listOf("topic")))
         a.put(fn("sound_director", "Ask the SOUND DIRECTOR (a separate decision model, it never makes audio). mode plan: give script (or the plan text), style, seconds, voice (yes/no) and get mood, genre, tempo, instruments, volume, avoid-list, 3 English music search queries and timed sound-effect cues. mode rank: give script (topic/mood) and candidates (one track per line: title, creator, length) and get a ranking and a reject list. Call it BEFORE choosing music and use its queries in search_media; never put music in a video without it when the topic is serious (war, psychology, religion).", JSONObject().put("mode", s("plan|rank")).put("script", s("script, plan or topic")).put("style", s("video style")).put("seconds", n("video length")).put("voice", s("yes|no")).put("candidates", s("tracks, one per line")), listOf("script")))
         a.put(fn("library_search", "Look in the GLOBAL media library (everything fetched in earlier projects) before downloading. type image|video|audio, query topic words. search_media already does this automatically; use this to see what exists.", JSONObject().put("type", s("image|video|audio")).put("query", s("topic words")).put("count", n("1-12")), listOf("query")))
@@ -578,6 +582,7 @@ QUALITY BAR
 - Be inventive: diagrams from shapes and arrows, numbered steps, big numbers, icons from search_media (icon), paper cut-out look = layered rounded shapes with a soft shadow.
 
 RULES
+- ELEMENTS: use the kit first (suggest_art finds the right drawing for a line). If nothing fits (a hand, a pen, a specific object): find_element then fetch_element for a real vector from the internet, or make_element to draw a clean one yourself; both are quality-checked, saved to the catalog and then used with add_element. Never leave a scene with a wrong or random drawing.
 - STYLE FIRST: before building call choose_style (the user's named style, else auto from the topic; ask when religion or the topic is ambiguous). Then call sound_director (mode plan) before choosing music, and use its queries and mood in search_media; if a fetched track or photo does not fit, reject_media it and search again. Follow the style kit; never reuse the same template or the same drawing for different lines.
 - Workflow for any video longer than ~10s: choose_style, plan_style, plan_scenes, then for each scene: set_scene building, build it, check_timeline, inspect_frames (1-2 times inside that scene), fix, set_scene verified; finally merge_scenes. Vary backgrounds per scene (add_background_art with different style/seed, or search_media images/video) and never use the same plain gradient everywhere.
 - Fonts: for Arabic text call set_font once (Tajawal, Cairo, Almarai, Amiri...) before adding text. Use svg_template for lower thirds, callouts, arrows, badges, frames, gradients and vignettes instead of writing SVG by hand. Locked clips (locked=true) and hidden ones are the user's decisions: never change or delete locked clips.
@@ -611,11 +616,13 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
     private var curMax = 0
     private fun body(model: String, msgs: JSONArray, maxTok: Int, variant: JSONObject?, temp: Double = 0.4): String {
         val b = JSONObject().put("model", model).put("messages", msgs)
-            .put("tools", tools()).put("tool_choice", "auto").put("temperature", temp).put("max_tokens", maxTok).put("stream", true)
+            .put("tools", tools()).put("temperature", temp).put("max_tokens", maxTok).put("stream", true)
+        if (!lean) b.put("tool_choice", "auto")
         if (variant != null) { val k = variant.keys(); while (k.hasNext()) { val n = k.next(); b.put(n, variant.get(n)) } }
         return b.toString()
     }
 
+    @Volatile private var lean = false
     @Volatile private var curLevel = "low"
     @Volatile var lastBeat = System.currentTimeMillis()
     private fun beat() { lastBeat = System.currentTimeMillis() }
@@ -657,7 +664,8 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         val mode = if (chosen == "smart") Think.smart(plan() != null, pendingScenes().size) else chosen
         curLevel = mode
         val tp = Think.plan(prefs.model, mode, maxTok)
-        val variants = tp.variants
+        val google = prefs.baseUrl.contains("googleapis.com")
+        val variants = if (google) listOf(JSONObject()) else tp.variants
         var vi = prefs.thinkIdx(prefs.model, mode).coerceIn(0, variants.size - 1)
         var tries = 0
         while (true) {
@@ -676,7 +684,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                 val rm = ModelLimits.retryMax(e.body, maxTok)
                 val low = e.body.lowercase()
                 val thinkingWords = low.contains("reasoning") || low.contains("chat_template") || low.contains("thinking") || low.contains("effort") || low.contains("budget") || low.contains("template_kwargs")
-                if (variant != null && vi < variants.size - 1 && thinkingWords && !low.contains("max_tokens")) {
+                if (variant != null && vi < variants.size - 1 && (thinkingWords || rm == null) && !low.contains("max_tokens")) {
                     vi++
                     host.progress("provider refused a thinking setting, trying another form")
                     DebugLog.log("thinking variant refused (${e.body.take(120)}), next=$vi")
@@ -691,7 +699,8 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     maxTok = nm; curMax = nm
                     continue
                 }
-                throw e
+                if (e.code == 400 && !lean) { lean = true; host.progress("provider refused the request, retrying with plain settings"); DebugLog.log("lean retry after 400: ${e.body.take(160)}"); continue }
+                throw HttpStatusException(e.code, null, e.body + "\n[Hint: the provider rejected the request itself, not the key. Model: ${prefs.model}. For Google use Base URL https://generativelanguage.googleapis.com/v1beta/openai and the model name exactly as the provider lists it.]")
             }
         }
     }
@@ -914,6 +923,36 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                         host.say("\uD83C\uDFA8 style: ${st.en}")
                     }
                     txt
+                }
+                "suggest_art" -> {
+                    val pre = when (args.optString("kit").lowercase()) { "whiteboard", "wb" -> "wb-"; "explainer", "ppt", "hd" -> "hd-"; else -> "" }
+                    val r = Registry.suggest(args.optString("line"), pre, args.optInt("count", 8).coerceIn(1, 15))
+                    if (r.isEmpty()) "no match: try English keywords or kit=all" else r.joinToString(", ")
+                }
+                "make_element" -> { host.say("\u270F\uFE0F new element: " + args.optString("name")); Registry.addCustomElement(args.optString("name"), args.optString("svg"), args.optString("tags"), args.optDouble("width", 0.2)) }
+                "find_element" -> {
+                    val q = args.optString("query").trim(); if (q.isEmpty()) return "error: query required"
+                    val tmp = File.createTempFile("fe", ".json")
+                    val u = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=${args.optInt("count", 6).coerceIn(1, 8) + 4}&prop=imageinfo&iiprop=url|mime|size&format=json&gsrsearch=" + java.net.URLEncoder.encode("filetype:drawing $q", "UTF-8")
+                    val r = Http.download(u, tmp, 400_000L)
+                    if (!r.startsWith("ok")) { tmp.delete(); "error: search failed ($r)" } else try {
+                        val pages = JSONObject(tmp.readText()).optJSONObject("query")?.optJSONObject("pages"); val out = StringBuilder(); var n = 0
+                        if (pages != null) for (k in pages.keys()) { val ii = pages.getJSONObject(k).optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+                            if (ii.optString("mime") != "image/svg+xml" || n >= args.optInt("count", 6).coerceIn(1, 8)) continue
+                            out.append(pages.getJSONObject(k).optString("title")).append(" -> ").append(ii.optString("url").substringBefore('?')).append('\n'); n++ }
+                        tmp.delete(); if (n == 0) "no svg found for '$q': try other English words, or draw it with make_element" else out.toString()
+                    } catch (e: Throwable) { tmp.delete(); "error: ${e.message}" }
+                }
+                "fetch_element" -> {
+                    val url = args.optString("url"); if (!url.startsWith("https://")) return "error: https url required"
+                    val tmp = File.createTempFile("fe", ".dl"); val r = Http.download(url, tmp, 1_500_000L)
+                    if (!r.startsWith("ok")) { tmp.delete(); "error: download failed ($r)" } else {
+                        val low = url.substringBefore('?').lowercase(); val tg = (args.optString("tags") + " src " + url.substringAfter("//").substringBefore('/')).trim()
+                        val out = if (low.endsWith(".svg")) Registry.addCustomElement(args.optString("name"), tmp.readText(), tg, args.optDouble("width", 0.2))
+                            else if (low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".webp")) { val f = File(tmp.parentFile, "dl_" + System.nanoTime() + "." + low.substringAfterLast('.')); tmp.copyTo(f, true); val x = Registry.registerFile("image", args.optString("name"), f); f.delete(); x }
+                            else "error: only .svg, .png, .jpg or .webp urls"
+                        tmp.delete(); out
+                    }
                 }
                 "sound_director" -> { host.say("\uD83C\uDFA7 sound director"); SoundDirector.run(prefs, args) }
                 "library_search" -> {
@@ -1245,6 +1284,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         var nudges = 0
         var contNudges = 0
         var netFails = 0
+        val sigs = ArrayList<String>()
         thinkOverride = ""
         beat()
         val myGen = ++turnGen
@@ -1270,8 +1310,11 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
             netFails = 0
             beat()
             if (turnGen != myGen) throw CancelledException()
-            val content = if (m.isNull("content")) "" else m.optString("content", "")
+            var content = if (m.isNull("content")) "" else m.optString("content", "")
+            if (content.contains("</think>")) content = content.substringAfterLast("</think>").trim()
+            else if (content.contains("<think>")) content = content.substringBefore("<think>").trim()
             val calls = m.optJSONArray("tool_calls")
+            if (calls != null) for (ci in 0 until calls.length()) { try { calls.getJSONObject(ci).put("id", "rc" + turnSeq + "_" + steps + "_" + ci + "_" + (System.nanoTime() % 100000)) } catch (_: Throwable) {} }
             val finish = m.optString("_finish", "")
             val noCalls = calls == null || calls.length() == 0
             if (noCalls && (content.isBlank() || finish == "length")) {
@@ -1318,6 +1361,11 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     else if (parsed == null) "error: the arguments of this tool call were not valid JSON (finish=$finish, ${rawArgs.length} chars, probably cut off). Send smaller pieces, for example a simpler SVG."
                     else runTool(name, parsed)
                 if (cid.isNotEmpty()) done[cid] = res
+                val sig = name + "|" + rawArgs.hashCode() + "|" + res.hashCode()
+                sigs.add(sig)
+                val same = sigs.takeLast(10).count { it == sig }
+                if (same >= 6) { save(); DebugLog.log("loop stop: $name repeated $same times"); return "(stopped: the model repeated the same action '$name' with the same result $same times, so it is stuck in a loop. Your work so far is saved in the timeline. Try 'continue', a different model, or a lower thinking level.)" }
+                if (same >= 3) res = res + "\nLOOP WARNING: you already did this exact action $same times with the same result. Do NOT repeat it. Do something different or finish."
                 journal.add(name, if (parsed != null) brief(parsed) else "", res)
                 DebugLog.log("tool $name -> ${res.take(160)}")
                 if (res.length > 7000) res = res.take(7000) + "\n...(truncated)"
