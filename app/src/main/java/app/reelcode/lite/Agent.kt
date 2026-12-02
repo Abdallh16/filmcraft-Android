@@ -91,6 +91,9 @@ object Http {
                                 val idx = tc.optInt("index", i)
                                 val cur = calls.getOrPut(idx) { JSONObject().put("type", "function").put("id", "").put("function", JSONObject().put("name", "").put("arguments", "")) }
                                 if (tc.has("id") && !tc.isNull("id")) cur.put("id", tc.optString("id"))
+                                // Gemini: the thought_signature of a tool call must be sent back with it, or the next turn gets 400
+                                val xc = tc.optJSONObject("extra_content"); if (xc != null) { val g0 = xc.optJSONObject("google"); val sig = g0?.optString("thought_signature", "") ?: ""
+                                    if (sig.isNotEmpty()) cur.put("extra_content", JSONObject().put("google", JSONObject().put("thought_signature", sig))) else if (!cur.has("extra_content")) cur.put("extra_content", xc) }
                                 val f = tc.optJSONObject("function")
                                 if (f != null) {
                                     val cf = cur.getJSONObject("function")
@@ -643,15 +646,25 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         }
         return out
     }
+    private fun noExtra(src: JSONArray): JSONArray {
+        if (!src.toString().contains("extra_content")) return src
+        val out = JSONArray()
+        for (i in 0 until src.length()) { val m = JSONObject(src.getJSONObject(i).toString()); val tcs = m.optJSONArray("tool_calls"); if (tcs != null) for (j in 0 until tcs.length()) tcs.getJSONObject(j).remove("extra_content"); out.put(m) }
+        return out
+    }
     private fun googleMsgs(src: JSONArray): JSONArray {
         val out = JSONArray()
-        for (i in 0 until src.length()) { val m = JSONObject(src.getJSONObject(i).toString()); val ks = m.keys().asSequence().filter { it.startsWith("_") }.toList(); for (k in ks) m.remove(k); out.put(m) }
+        for (i in 0 until src.length()) { val m = JSONObject(src.getJSONObject(i).toString()); val ks = m.keys().asSequence().filter { it.startsWith("_") }.toList(); for (k in ks) m.remove(k)
+            val tcs = m.optJSONArray("tool_calls")
+            if (tcs != null) for (j in 0 until tcs.length()) { val c = tcs.getJSONObject(j); if (c.optJSONObject("extra_content")?.optJSONObject("google")?.optString("thought_signature", "").isNullOrEmpty())
+                c.put("extra_content", JSONObject().put("google", JSONObject().put("thought_signature", "skip_thought_signature_validator"))) }
+            out.put(m) }
         return out
     }
 
     private fun body(model: String, msgs: JSONArray, maxTok: Int, variant: JSONObject?, temp: Double = 0.4): String {
         val g = isGoogle()
-        val b = JSONObject().put("model", if (g) model.removePrefix("models/") else model).put("messages", if (g) googleMsgs(msgs) else msgs)
+        val b = JSONObject().put("model", if (g) model.removePrefix("models/") else model).put("messages", if (g) googleMsgs(msgs) else noExtra(msgs))
             .put("tools", if (g) googleTools(tools()) else tools()).put("temperature", temp).put("max_tokens", maxTok).put("stream", true)
         if (!lean) b.put("tool_choice", "auto")
         if (variant != null) { val k = variant.keys(); while (k.hasNext()) { val n = k.next(); b.put(n, variant.get(n)) } }
@@ -768,7 +781,12 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                 return Http.streamChat(prefs.baseUrl + "/chat/completions", prefs.apiKey, body, totalMs, idleMs) { beat(); host.progress(it) }
             } catch (e: HttpStatusException) {
                 val retryable = e.code == 429 || e.code in 500..599 || e.code == 408
-                if (!retryable || attempt >= 5) throw e
+                if (!retryable || attempt >= 5) {
+                    val low = e.body.lowercase()
+                    val hint = if (e.code == 429 && (low.contains("quota") || low.contains("billing"))) "\n[Your quota for this model is used up (plan limit, not a bug). Pick another model in Settings (for Google e.g. gemini-2.5-flash) or wait / enable billing. / \u062d\u0635\u0629 \u0647\u0630\u0627 \u0627\u0644\u0646\u0645\u0648\u0630\u062c \u062e\u0644\u0635\u062a\u060c \u062c\u0631\u0651\u0628 \u0646\u0645\u0648\u0630\u062c \u062a\u0627\u0646\u064a]"
+                        else if (e.code == 503) "\n[The provider says this model is overloaded right now (high demand). Try again in a minute or pick another model.]" else ""
+                    throw if (hint.isEmpty()) e else HttpStatusException(e.code, e.retryAfter, e.body + hint)
+                }
                 val secs = Math.max(1.0, Math.min(90.0, e.retryAfter ?: (3.0 * (1 shl attempt))))
                 attempt++
                 var left = secs.toInt()
