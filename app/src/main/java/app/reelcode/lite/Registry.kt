@@ -51,6 +51,66 @@ object Registry {
         return out
     }
 
+    private val AR = mapOf("فكرة" to "idea lightbulb", "فكر" to "idea brain think", "عقل" to "brain mind", "مخ" to "brain", "مال" to "money coin dollar", "فلوس" to "money coin", "نمو" to "growth chart up bars", "ارتفاع" to "up growth", "هبوط" to "down decline", "خسارة" to "down loss", "هدف" to "target goal", "وقت" to "clock time hourglass", "ساعة" to "clock", "قفل" to "lock", "أمان" to "shield lock safe", "حماية" to "shield", "مفتاح" to "key", "حل" to "key solution", "مشكلة" to "warning problem question", "سؤال" to "question", "خطر" to "warning", "تحذير" to "warning", "قلب" to "heart", "صحة" to "heart health", "كتاب" to "book", "تعلم" to "book graduation learn", "علم" to "science flask atom", "تعليم" to "graduation book", "نجاح" to "trophy star success flag", "فوز" to "trophy", "عالم" to "globe world", "العالم" to "globe world", "أرض" to "globe", "شمس" to "sun", "قمر" to "moon", "نجمة" to "star", "نار" to "fire flame", "ماء" to "water drop", "شجرة" to "tree plant", "نبات" to "plant sprout", "بيت" to "house home", "مسجد" to "mosque islamic", "صلاة" to "mosque islamic", "إسلام" to "islamic moon mosque", "قرآن" to "book open islamic", "تسبيح" to "beads islamic", "دعاء" to "hands islamic", "سيارة" to "car", "هاتف" to "phone mobile", "موبايل" to "phone", "كمبيوتر" to "laptop computer", "إنترنت" to "wifi globe cloud", "بريد" to "mail envelope", "رسالة" to "mail message chat", "كلام" to "speech chat", "حوار" to "chat speech", "ناس" to "people group", "شخص" to "person", "فريق" to "team people", "عين" to "eye see", "رؤية" to "eye", "أذن" to "ear listen", "سمع" to "ear headphones", "ميزان" to "scale balance", "عدل" to "scale", "مقارنة" to "compare scale vs", "خطوات" to "steps stairs ladder", "سلم" to "ladder stairs", "دائرة" to "cycle circle", "دورة" to "cycle", "هرم" to "pyramid levels", "مستويات" to "pyramid levels", "قمع" to "funnel", "جدول" to "calendar timeline", "تاريخ" to "calendar timeline", "رحلة" to "mountain path flag", "جبل" to "mountain", "صاروخ" to "rocket launch", "إطلاق" to "rocket", "بحث" to "magnifier search", "فحص" to "magnifier", "اختيار" to "check tick", "صح" to "tick check", "خطأ" to "cross x wrong", "لا" to "cross", "تفكير" to "thought cloud brain", "صوت" to "mic megaphone", "إعلان" to "megaphone", "تسويق" to "megaphone target", "عمل" to "gear work briefcase", "شغل" to "gear work", "إعدادات" to "gear", "نظام" to "gear system", "طاقة" to "lightning energy", "سرعة" to "lightning fast", "ثقة" to "handshake", "اتفاق" to "handshake", "ذكاء" to "brain robot ai", "تقنية" to "laptop gear tech", "بيانات" to "chart data database", "إحصائية" to "chart pie bars", "نسبة" to "pie chart percent", "دواء" to "pill medicine", "طبيب" to "heart health medicine", "هدية" to "gift", "مفاجأة" to "gift", "جائزة" to "trophy medal", "شهادة" to "graduation medal", "سلسلة" to "chain link", "ارتباط" to "link chain", "سر" to "lock key", "غموض" to "question maze", "متاهة" to "maze", "تحدي" to "mountain flag", "علم النفس" to "brain mask", "قناع" to "mask", "مشاعر" to "heart mask", "ضحك" to "mask smile", "قوة" to "lightning fist star", "قيادة" to "crown flag", "ملك" to "crown")
+    /** Best-fit elements for a line of text (Arabic or English), by name and tag word matches. Returns names only, best first. */
+    fun suggest(query: String, prefix: String, count: Int): List<String> {
+        val q = query.lowercase()
+        val words = HashSet<String>()
+        for ((k, v) in AR) if (q.contains(k)) words.addAll(v.split(' '))
+        q.split(Regex("[^\\p{L}0-9]+")).filter { it.length > 2 }.forEach { words.add(it) }
+        if (words.isEmpty()) return emptyList()
+        val sc = ArrayList<Pair<String, Int>>()
+        for ((_, o) in items("elements")) {
+            val nm = o.optString("name"); if (nm.isEmpty() || (prefix.isNotEmpty() && !nm.startsWith(prefix))) continue
+            val hay = (nm.replace('-', ' ') + " " + o.optString("tags")).lowercase().split(Regex("[^a-z0-9]+")).toSet()
+            var n = 0; for (w in words) if (w in hay) n += 2 else if (hay.any { it.length > 3 && w.length > 3 && (it.startsWith(w) || w.startsWith(it)) }) n += 1
+            if (n > 0) sc.add(nm to n)
+        }
+        return sc.sortedByDescending { it.second }.take(count).map { it.first }
+    }
+    /** Quality gate + registration for an agent-written or fetched SVG element. Returns "ok: ..." or "error: ...". */
+    fun addCustomElement(name: String, svgText: String, tags: String, wFrac: Double): String {
+        val nm = name.trim(); if (!nm.matches(Regex("[A-Za-z0-9_\\- ]{1,40}"))) return "error: name must be letters, digits, - _ and space (max 40)"
+        if (svgText.length > 150_000) return "error: svg too large (max 150 KB): simplify it"
+        if (Regex("<foreignObject|<image\\b|<script|<animate|<iframe", RegexOption.IGNORE_CASE).containsMatchIn(svgText)) return "error: svg must be plain vector shapes (no image, foreignObject, script or animation tags)"
+        if (Regex("<use\\b").findAll(svgText).count() > 100) return "error: too many <use> elements"
+        var clean = Svg.sanitize(svgText)
+        if (!clean.contains("<svg")) return "error: not an svg"
+        val tag = Regex("<svg\\b[^>]*>").find(clean)!!.value
+        if (!tag.contains("viewBox")) {
+            val w = Regex("\\bwidth=[\"']([0-9.]+)").find(tag)?.groupValues?.get(1); val h = Regex("\\bheight=[\"']([0-9.]+)").find(tag)?.groupValues?.get(1)
+            clean = clean.replaceFirst(tag, tag.replaceFirst("<svg", "<svg viewBox=\"0 0 ${w ?: "100"} ${h ?: "100"}\""))
+        }
+        // size placeholders so the engine can scale it: width/height become {w}/{h}
+        val t2 = Regex("<svg\\b[^>]*>").find(clean)!!.value
+        val t3 = t2.replace(Regex("\\s(width|height)=[\"'][^\"']*[\"']"), "").replaceFirst("<svg", "<svg width='{w}' height='{h}'")
+        clean = clean.replaceFirst(t2, t3)
+        val vb = Regex("viewBox=[\"']([^\"']+)").find(t3)?.groupValues?.get(1)?.trim()?.split(Regex("[ ,]+"))?.mapNotNull { it.toDoubleOrNull() }
+        val aspect = if (vb != null && vb.size == 4 && vb[2] > 0 && vb[3] > 0) vb[3] / vb[2] else 1.0
+        // render test on a worker thread with a time limit: must parse, must draw something, must not be a solid block
+        val tmp = File.createTempFile("elt", ".png"); var res = "error: render test timed out (svg too heavy)"
+        val th = Thread { res = try {
+            val r = Svg.render(clean.replace("{c1}", "#222222").replace("{c2}", "#3377cc").replace("{w}", "96").replace("{h}", (96 * aspect).toInt().coerceIn(8, 400).toString()), tmp, 96, (96 * aspect).toInt().coerceIn(8, 400))
+            if (r.startsWith("error")) r else {
+                val bm = android.graphics.BitmapFactory.decodeFile(tmp.path)
+                if (bm == null) "error: render produced no image" else {
+                    var on = 0; val px = IntArray(bm.width * bm.height); bm.getPixels(px, 0, bm.width, 0, 0, bm.width, bm.height)
+                    for (p in px) if ((p ushr 24) > 40) on++
+                    val f = on.toDouble() / px.size; bm.recycle()
+                    if (f < 0.012) "error: the drawing is empty or nearly invisible (${(f * 100).toInt()}% covered): check coordinates and viewBox"
+                    else if (f > 0.985) "error: the drawing is a solid block, not a shape: draw an outline or a recognisable object"
+                    else "ok"
+                }
+            }
+        } catch (e: Throwable) { "error: render failed (${e.message})" } }
+        th.isDaemon = true; th.start(); th.join(8000); tmp.delete()
+        if (res != "ok") return res
+        val w = wFrac.coerceIn(0.05, 1.0)
+        val o = JSONObject().put("name", nm).put("w", w).put("h", w * aspect).put("svg", clean).put("tags", ("custom " + tags).trim())
+        val r = register("elements", o)
+        return if (r.startsWith("ok")) "ok: element '$nm' saved and checked (renders, ${(aspect * 100).toInt()}% aspect). Use add_element name=$nm. It stays in the catalog for future videos." else r
+    }
+
     fun elementNames(): List<String> = items("elements").map { it.second.optString("name") }.filter { it.isNotEmpty() }
     fun transitionNames(): List<String> = items("transitions").map { it.second.optString("name") }.filter { it.isNotEmpty() }
     fun transition(name: String): JSONObject? = items("transitions").firstOrNull { it.second.optString("name") == name }?.second
@@ -200,7 +260,7 @@ object Registry {
     } catch (_: Throwable) { null }
 
     // ---------------------------------------------------------------- creative library (bundled data, written once per version)
-    private const val CREATIVE_VERSION = 6
+    private const val CREATIVE_VERSION = 7
     private var seeded = false
     private fun seedCreative() {
         if (seeded) return
