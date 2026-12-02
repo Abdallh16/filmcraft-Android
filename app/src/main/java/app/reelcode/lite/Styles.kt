@@ -27,6 +27,18 @@ object Styles {
 - Recipes: ppt_title, ppt_concept, ppt_steps, ppt_compare, ppt_stat_circle, ppt_marker_list, ppt_sticky_note, ppt_chart_bars, ppt_summary. Mix them: never the same recipe twice in a row and vary the icon on every scene (hd-bulb, hd-brain, hd-gear, hd-target, hd-magnifier, hd-clock, hd-book, hd-lock, hd-eye, hd-scale, hd-puzzle...). The drawing must match the sentence: choose the icon from the line's meaning, not at random.
 - Reveal order: the shape draws (reveal-up) first, then the text, then the accent underline or circle on the key word. Transitions: sketch-wipe, pencil-slide, sketch-pop, one family only.
 - Colours: keep the 3-colour palette from choose_style; accent colour only on the one thing to remember."""),
+        Style("whiteboard", "سبورة بيضاء / Whiteboard", "Whiteboard marker explainer",
+            listOf("سبورة", "السبورة", "whiteboard", "white board", "white point", "وايت بورد", "رسم على", "marker", "ماركر", "doodle"),
+            "wbr_", listOf("bg-whiteboard", "bg-whiteboard-grid", "bg-whiteboard-frame"), listOf("sketch-wipe", "pencil-slide", "sketch-pop"), "hand-marker", "none",
+            "light curious acoustic, soft pizzicato or marimba, 100-110 bpm, low under the voice",
+            listOf("Cairo", "Tajawal", "Almarai"), listOf("Caveat", "Poppins"),
+            listOf(listOf("#1F2937", "#2563EB", "#FFFFFF", "#F1F5F9"), listOf("#111827", "#DC2626", "#FFFFFF", "#F1F5F9")),
+            """STYLE: WHITEBOARD. A teacher drawing on a white board with a marker. Quality rule: no random shapes. Every drawing is a wb-* element from the kit (about 130: nodes, arrows, cycle, pyramid, venn, funnel, hub, timeline, charts, people, money, tech, science, Islamic items) placed by a recipe on a fixed grid.
+- Recipes (prefix wbr_): wbr_title, wbr_define, wbr_icon_text, wbr_process, wbr_compare, wbr_cycle, wbr_pyramid, wbr_hub, wbr_venn, wbr_stat, wbr_list, wbr_problem_solution, wbr_quote, wbr_growth, wbr_end. Params are in each recipe description; pass the icon params (icon, i1.. pi, si) with wb-* names.
+- If the kit has no fitting drawing: first find_element (real vector from the internet) then fetch_element, else make_element with the marker look (stroke 3.4, round caps, fill {c2} at .38). Both are quality-checked and saved as new catalog elements named wb-... Never paste ad-hoc SVG into a scene.
+- One idea per scene. Choose the icon from the MEANING of the line: call suggest_art with the line (Arabic or English) and use the first result that fits; do not repeat the same icon in consecutive scenes and do not repeat a recipe twice in a row.
+- Structure: wbr_title > problem or question > 3-5 explanation scenes (define, process, cycle, compare, pyramid, hub, venn, stat) > wbr_list summary > wbr_end. Scenes 4-8 s; text short (max about 8 words per line).
+- Reveal order: drawing first, then the text, then the circle or underline on the key word. Colours: ink dark, one blue accent; nothing else."""),
         Style("darkpsych", "علم النفس المظلم / Dark psychology", "Dark psychology",
             listOf("نفس", "psycholog", "مظلم", "dark", "manipulat", "تلاعب", "narcis", "نرجس", "toxic", "سام", "trauma", "صدمة", "mind", "عقل", "behavior", "سلوك", "gaslight", "قلق", "anxiety", "relationship", "علاقة"),
             "dp_", listOf("bg-dp-fog", "bg-dp-beam", "bg-dp-noise", "bg-dp-vertical"), listOf("dark-fade", "dark-blur", "creep-zoom", "dark-iris", "flicker-cut"), "dark-whisper", "dark-psych",
