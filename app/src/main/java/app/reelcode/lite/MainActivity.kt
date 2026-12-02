@@ -37,6 +37,7 @@ import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
@@ -295,6 +296,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         toolsAdd.addView(tool("\u2796", "تصغير") { timelineView.pps = Math.max(20f, timelineView.pps / 1.4f); timelineView.invalidate() })
         toolsAdd.addView(tool("\u2795", "تكبير") { timelineView.pps = Math.min(400f, timelineView.pps * 1.4f); timelineView.invalidate() })
         toolsClip.addView(tool("\u270E", "تعديل") { editSelected() })
+        toolsClip.addView(tool("\uD83D\uDD0A", "الصوت") { quickVolume() })
         toolsClip.addView(tool("\u2702", "تقسيم") { splitSelected() })
         toolsClip.addView(tool("2\u00D7", "نسخ") { duplicateSelected() })
         toolsClip.addView(tool("\u21C4", "تبديل") { val p = selected(); if (p == null) Toast.makeText(this, "Select a clip first", Toast.LENGTH_SHORT).show() else if (clipKind(p.first, p.second) in listOf("image", "video", "audio")) showReplace(p.second.optString("id")) else Toast.makeText(this, "التبديل للصور والفيديو والصوت فقط", Toast.LENGTH_SHORT).show() })
@@ -817,6 +819,33 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         tl.findClip(m.groupValues[1])?.let { timelineView.selTrack = it.first.optString("id") }
     }
 
+    /** One-tap volume: slider 0-200% plus fade in/out for the selected audio or video clip, live percentage. */
+    private fun quickVolume() {
+        val p = selected() ?: run { Toast.makeText(this, "Select a clip first", Toast.LENGTH_SHORT).show(); return }
+        val c = p.second; val k = clipKind(p.first, c)
+        if (k != "audio" && k != "video") { Toast.makeText(this, "اختر مقطع صوت أو فيديو / pick an audio or video clip", Toast.LENGTH_SHORT).show(); return }
+        val col = LinearLayout(this); col.orientation = LinearLayout.VERTICAL; col.setPadding(dp(18), dp(10), dp(18), dp(4))
+        fun slider(label: String, max: Int, init: Int, fmt: (Int) -> String, apply: (Int) -> Unit) {
+            val t = TextView(this); t.textSize = 13f; t.text = label + ": " + fmt(init); col.addView(t)
+            val sb = SeekBar(this); sb.max = max; sb.progress = init.coerceIn(0, max)
+            sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, v: Int, u: Boolean) { t.text = label + ": " + fmt(v); if (u) apply(v) }
+                override fun onStartTrackingTouch(s: SeekBar?) { tl.snapshot() }
+                override fun onStopTrackingTouch(s: SeekBar?) { tl.save(); refreshAll() } })
+            col.addView(sb, LinearLayout.LayoutParams(-1, dp(44)))
+        }
+        slider("\uD83D\uDD0A الصوت / Volume", 200, Math.round(c.optDouble("volume", 1.0) * 100).toInt(), { "$it%" }) { c.put("volume", it / 100.0) }
+        slider("\uD83C\uDF9A مستوى المسار كله / Track master", 200, Math.round(p.first.optDouble("volume", 1.0) * 100).toInt(), { "$it%" }) { p.first.put("volume", it / 100.0) }
+        slider("\u2197 Fade in", 60, Math.round(c.optDouble("fadeIn", 0.0) * 10).toInt(), { String.format(java.util.Locale.US, "%.1f s", it / 10.0) }) { c.put("fadeIn", it / 10.0) }
+        slider("\u2198 Fade out", 60, Math.round(c.optDouble("fadeOut", 0.0) * 10).toInt(), { String.format(java.util.Locale.US, "%.1f s", it / 10.0) }) { c.put("fadeOut", it / 10.0) }
+        val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+        for ((lab, v) in listOf("كتم / Mute" to 0.0, "50%" to 0.5, "100%" to 1.0, "150%" to 1.5)) {
+            val b = Button(this); b.text = lab; b.textSize = 11f; b.setOnClickListener { tl.snapshot(); c.put("volume", v); tl.save(); refreshAll(); Toast.makeText(this, "$lab", Toast.LENGTH_SHORT).show() }
+            row.addView(b, LinearLayout.LayoutParams(0, -2, 1f)) }
+        col.addView(row)
+        AlertDialog.Builder(this).setTitle("الصوت / Volume").setView(col).setPositiveButton("تم", null).show()
+    }
+
     private fun editSelected() {
         val p = selected() ?: run { Toast.makeText(this, "Select a clip first", Toast.LENGTH_SHORT).show(); return }
         val c = p.second
@@ -825,22 +854,41 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(dp(16), dp(8), dp(16), dp(8))
         val fields = LinkedHashMap<String, EditText>()
-        fun field(key: String, label: String, multiline: Boolean = false) {
+        fun field(key: String, label: String, multiline: Boolean = false, color: Boolean = false, sMin: Double = 0.0, sMax: Double = 0.0) {
             val tv = TextView(this); tv.text = label; tv.textSize = 12f
             col.addView(tv)
             val e = EditText(this)
             e.setText(if (c.has(key)) c.opt(key).toString() else "")
             if (multiline) { e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE } else e.setSingleLine(true)
+            if (color) {
+                val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
+                val sw = Colors.swatch(this, Colors.parseOrNull(e.text.toString()) ?: 0x00000000, dp(30))
+                row.addView(sw, LinearLayout.LayoutParams(dp(34), dp(34)).also { it.rightMargin = dp(8) })
+                row.addView(e, LinearLayout.LayoutParams(0, -2, 1f))
+                val b = Button(this); b.text = "\uD83C\uDFA8"; b.setOnClickListener {
+                    Colors.pick(this, label, e.text.toString(), key == "bg" || key == "stroke" || key == "strokeColor") { v -> e.setText(v); sw.background = (Colors.swatch(this, Colors.parseOrNull(v) ?: 0x00000000, dp(30))).background } }
+                row.addView(b); col.addView(row); fields[key] = e
+                return
+            }
+            if (sMax > sMin) {
+                val sb = SeekBar(this); val steps = 200; sb.max = steps
+                val cv = e.text.toString().toDoubleOrNull() ?: (if (key == "volume" || key == "contrast" || key == "sat") 1.0 else if (key == "opacity") 1.0 else 0.0)
+                sb.progress = (((cv - sMin) / (sMax - sMin)) * steps).toInt().coerceIn(0, steps)
+                sb.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(s: SeekBar?, p: Int, u: Boolean) { if (u) e.setText(String.format(java.util.Locale.US, "%.2f", sMin + (sMax - sMin) * p / steps)) }
+                    override fun onStartTrackingTouch(s: SeekBar?) {}; override fun onStopTrackingTouch(s: SeekBar?) {} })
+                col.addView(sb)
+            }
             col.addView(e); fields[key] = e
         }
-        if (type == "text") { field("text", "Text", true); field("size", "Size (px)"); field("color", "Color (#rrggbb)"); field("bg", "Background (#aarrggbb, optional)"); field("stroke", "Outline width (px)"); field("strokeColor", "Outline color"); field("align", "Align: left, center, right"); field("y", "Vertical position 0-1"); field("font", "Font: " + Fonts.names().joinToString(", ")) }
+        if (type == "text") { field("text", "Text", true); field("size", "Size (px)"); field("color", "اللون / Color", color = true); field("bg", "الخلفية / Background", color = true); field("stroke", "Outline width (px)"); field("strokeColor", "لون الحد / Outline color", color = true); field("align", "Align: left, center, right"); field("y", "Vertical position 0-1"); field("font", "Font: " + Fonts.names().joinToString(", ")) }
         if (type == "image") { field("fit", "Fit: cover (crop) or contain"); field("kbz0", "Ken-burns zoom start (1 = none)"); field("kbz1", "Ken-burns zoom end (e.g. 1.2)"); field("kbx0", "Pan x start (-0.1..0.1)"); field("kbx1", "Pan x end"); field("kby0", "Pan y start"); field("kby1", "Pan y end") }
-        if (type == "video") { field("in", "Trim: start inside the file (s)"); field("speed", "Speed 0.25-4"); field("volume", "Volume 0-1"); field("fit", "Fit: cover or contain") }
-        if (type == "audio") { field("in", "Start inside the file (s)"); field("volume", "Volume 0-2 (1 = normal)"); field("fadeIn", "Fade in (s)"); field("fadeOut", "Fade out (s)"); field("role", "Role: music, voice or sfx"); field("duck", "Music ducking under speech: level 0-1 (0 = off, 0.25 = quiet)") }
-        field("rot", "Rotation (degrees)"); field("opacity", "Opacity 0-1")
+        if (type == "video") { field("in", "Trim: start inside the file (s)"); field("speed", "Speed 0.25-4"); field("volume", "\uD83D\uDD0A الصوت / Volume (0-2, 1 = normal)", sMin = 0.0, sMax = 2.0); field("fit", "Fit: cover or contain") }
+        if (type == "audio") { field("in", "Start inside the file (s)"); field("volume", "\uD83D\uDD0A الصوت / Volume (0-2, 1 = normal)", sMin = 0.0, sMax = 2.0); field("fadeIn", "Fade in (s)", sMin = 0.0, sMax = 6.0); field("fadeOut", "Fade out (s)", sMin = 0.0, sMax = 6.0); field("role", "Role: music, voice or sfx"); field("duck", "Music ducking under speech: level 0-1 (0 = off, 0.25 = quiet)", sMin = 0.0, sMax = 1.0) }
+        field("rot", "Rotation (degrees)", sMin = -180.0, sMax = 180.0); field("opacity", "Opacity 0-1", sMin = 0.0, sMax = 1.0)
         field("anim", "Animation: none, fade, zoom, slide-up, slide-left, pop")
         field("trans", "Transition in: none, fade, slide-left, slide-right, slide-up, slide-down, zoom-in, zoom-out, wipe-right, wipe-left, wipe-down, wipe-up, circle"); field("transDur", "Transition seconds")
-        if (type != "audio") { field("filter", "Filter: none, bw, warm, cool, vivid, fade, cinema, sepia, noir, cyberpunk, vintage, vhs, dark-psych, dream, golden, doc-grit"); field("bright", "Brightness -1..1"); field("contrast", "Contrast 0..2 (1 = normal)"); field("sat", "Saturation 0..2 (1 = normal)") }
+        if (type != "audio") { field("filter", "Filter: none, bw, warm, cool, vivid, fade, cinema, sepia, noir, cyberpunk, vintage, vhs, dark-psych, dream, golden, doc-grit"); field("bright", "Brightness -1..1", sMin = -1.0, sMax = 1.0); field("contrast", "Contrast 0..2 (1 = normal)", sMin = 0.0, sMax = 2.0); field("sat", "Saturation 0..2 (1 = normal)", sMin = 0.0, sMax = 2.0) }
         field("start", "Start (s)"); field("dur", "Duration (s)")
         val sv = ScrollView(this); sv.addView(col)
         AlertDialog.Builder(this).setTitle("Edit clip").setView(sv).setPositiveButton("Save") { _, _ ->
