@@ -267,8 +267,78 @@ class Timeline(val project: Project) {
         return false
     }
 
+
+
+    /** STRICT scene judge (code, deterministic): returns "ok" or a REJECTED list. Sparse scene, empty background, floating character, no motion. */
+    fun sceneCheck(s0: Double, e0: Double): String {
+        try { separateTexts() } catch (_: Throwable) {}
+        val iss = ArrayList<String>(); val a = tracks()
+        var backdrop = 0; var flat = 0; var rich = 0; var ground = 0; var chars = 0; var props = 0; var moving = 0; var photoFull = false; var texts = 0
+        val names = ArrayList<String>()
+        val re = Regex("^assets/svg_(.*)_\\d+\\.png$")
+        for (i in 0 until a.length()) { val tr = a.getJSONObject(i); val cs = tr.getJSONArray("clips")
+            for (j in 0 until cs.length()) { val c = cs.getJSONObject(j); val k = clipKind(tr, c); if (k == "audio") continue
+                val st = c.optDouble("start", 0.0); val en = st + c.optDouble("dur", 0.0)
+                val ov = Math.min(en, e0) - Math.max(st, s0); if (ov < 0.4 * Math.min(e0 - s0, Math.max(0.1, en - st))) continue
+                if (c.optBoolean("hidden", false)) continue
+                if (k == "text") { texts++; continue }
+                val src = c.optString("src"); val m = re.find(src); val nm = (m?.groupValues?.get(1) ?: "").lowercase()
+                val full = c.optDouble("w", 1.0) >= 0.9 && c.optDouble("h", 1.0) >= 0.9
+                if (m == null) { if (full) { photoFull = true; backdrop++; rich++ } else props++; if (c.optString("anim", "none") != "none" || c.has("kf") || c.optDouble("kbz1", 1.0) != c.optDouble("kbz0", 1.0)) moving++; continue }
+                names.add(nm)
+                if (c.optString("anim", "none") != "none" || c.has("kf") || c.optDouble("kbz1", 1.0) != c.optDouble("kbz0", 1.0)) moving++
+                val isGround = Regex("ground|hill|floor|grass|bench|log|rock|stage|road|desk|table|street|sc_|stump|rug|platform|street|shore|dune").containsMatchIn(nm)
+                if (nm == "bg" || nm == "shape") { backdrop++; flat++ }
+                else if (nm.startsWith("bg_") || nm.startsWith("sc_") || nm.contains("sky") || (full && !nm.startsWith("ic_"))) { backdrop++; rich++ }
+                else if (isGround) { ground++; props++ }
+                else if (nm.startsWith("stk_") || nm.contains("newton") || nm.contains("person") || nm.contains("man_") || nm.contains("woman") || nm.startsWith("fg_")) { chars++; props++ }
+                else props++
+                if (nm.startsWith("sc_")) ground++ } }
+        if (backdrop == 0) iss.add("EMPTY BACKGROUND: no backdrop (add a bg-* pattern, a sky, a scenic backdrop sc-* or a real photo as the back layer)")
+        if (!photoFull && rich == 0 && flat > 0) iss.add("FLAT BACKGROUND: only a plain colour behind the scene. Use a scenic backdrop sc-* (sc-orchard, sc-room, sc-night-hill, sc-city-night, sc-stage-dark, sc-dark-room ...) or a bg-* pattern or sky, never a flat colour")
+        if (!photoFull) {
+            if (props < 4) iss.add("SPARSE SCENE: only $props foreground elements, need at least 4 (ground + character or main subject + 2 props or details). A scene with 1-2 floating elements on a flat colour is rejected")
+            if (chars > 0 && ground == 0) iss.add("FLOATING CHARACTER: a figure with nothing under it. Add a ground/floor/hill/bench/log/rock element beneath the feet or use a sc-* scenic backdrop")
+        }
+        if (moving == 0) iss.add("NO MOTION: nothing in the scene animates; give each element an anim (pop, slide, fade, draw) or a ken-burns")
+        if (texts == 0) iss.add("NO TEXT: add the headline or caption for this scene")
+        return if (iss.isEmpty()) "ok: scene ${"%.1f".format(s0)}-${"%.1f".format(e0)}s passes the strict check ($backdrop backdrop, $props foreground, $moving animated, ${names.size} kit elements)" else "REJECTED scene ${"%.1f".format(s0)}-${"%.1f".format(e0)}s, rebuild it, do not mark it done:\n- " + iss.joinToString("\n- ")
+    }
+
+    /** Moves overlapping texts apart (title up, caption down) so lines never collide. Returns how many were moved. */
+    fun separateTexts(): Int {
+        class T(val c: JSONObject, val s: Double, val e: Double, val y: Double, val h: Double, val x: Double, val w: Double)
+        val list = ArrayList<T>(); val a = tracks()
+        for (i in 0 until a.length()) { val tr = a.getJSONObject(i); val cs = tr.getJSONArray("clips")
+            for (j in 0 until cs.length()) { val c = cs.getJSONObject(j); if (clipKind(tr, c) != "text" || c.optBoolean("hidden", false)) continue
+                val size = c.optDouble("size", 64.0); val tw = Math.min(0.94, if (c.has("w")) c.optDouble("w") else c.optString("text").split("\n").maxOf { it.length } * size * 0.55 / width)
+                val per = Math.max(1.0, tw * width / (size * 0.55)); var lines = 0.0
+                for (l in c.optString("text").split("\n")) lines += Math.max(1.0, Math.ceil(l.length / per))
+                val st = c.optDouble("start", 0.0)
+                list.add(T(c, st, st + c.optDouble("dur", 1.0), c.optDouble("y", 0.5), Math.min(0.9, lines * size * 1.3 / height), c.optDouble("x", 0.5), tw)) } }
+        var moved = 0
+        for (i in 0 until list.size) for (j in 0 until list.size) { if (i == j) continue
+            val u = list[i]; val l = list[j]
+            if (!(u.y < l.y || (u.y == l.y && i < j))) continue
+            if (Math.min(u.e, l.e) - Math.max(u.s, l.s) < 0.2) continue
+            if (Math.abs(u.x - l.x) > (u.w + l.w) / 2) continue
+            val need = (u.h + l.h) / 2 + 0.015
+            val gap = l.y - u.y
+            if (gap >= need) continue
+            val push = need - gap
+            val lowRoom = 0.97 - l.h / 2 - l.y
+            val dl = Math.min(push, Math.max(0.0, lowRoom)); val du = push - dl
+            if (dl > 0) l.c.put("y", l.y + dl)
+            if (du > 0) u.c.put("y", Math.max(u.h / 2 + 0.02, u.y - du))
+            moved++
+        }
+        if (moved > 0) save()
+        return moved
+    }
+
     /** Check files and ranges. Returns a human/agent readable report. */
     fun check(): String {
+        try { separateTexts() } catch (_: Throwable) {}
         val problems = ArrayList<String>()
         val a = tracks()
         var clips = 0
@@ -641,6 +711,7 @@ fun Timeline.tool(name: String, a: JSONObject): String {
     return when (name) {
         "get_timeline" -> root.toString()
         "check_timeline" -> check()
+        "scene_check" -> sceneCheck(a.optDouble("start", 0.0), a.optDouble("end", duration()))
         "add_track" -> {
             val type = a.optString("type")
             if (type !in listOf("video", "image", "text", "audio")) "error: type must be video, image, text or audio"
