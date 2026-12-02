@@ -36,10 +36,14 @@ class Prefs(ctx: Context) {
     private val p = ctx.getSharedPreferences("reelcode", Context.MODE_PRIVATE)
     var baseUrl: String
         get() = p.getString("base", "https://integrate.api.nvidia.com/v1") ?: ""
-        set(v) { p.edit().putString("base", v.trim().trimEnd('/')).apply() }
+        set(v) {
+            var u = v.trim().trimEnd('/')
+            for (suf in listOf("/chat/completions", "/completions", "/models")) if (u.endsWith(suf)) u = u.removeSuffix(suf).trimEnd('/')
+            if (u.isNotEmpty() && !u.startsWith("http://") && !u.startsWith("https://")) u = "https://$u"
+            p.edit().putString("base", u).apply() }
     var apiKey: String
         get() = p.getString("key", "") ?: ""
-        set(v) { p.edit().putString("key", v.trim()).apply() }
+        set(v) { p.edit().putString("key", v.trim().removePrefix("Bearer ").removePrefix("bearer ").trim()).apply() }
     var model: String
         get() = p.getString("model", "") ?: ""
         set(v) { p.edit().putString("model", v.trim()).apply() }
