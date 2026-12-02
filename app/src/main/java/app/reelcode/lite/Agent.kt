@@ -461,7 +461,7 @@ QUALITY GATES: check_timeline must show no BLOCKING issue before render_video. A
         a.put(fn("propose_media", "Show the user the fetched real photos in a grid so he can untick wrong ones BEFORE building. Call after research_topic / wiki_images / search_media, then STOP and wait for his approval; rejected files are deleted.", JSONObject(), emptyList()))
         a.put(fn("suggest_art", "Find the best drawings for a line of the script. line = the sentence (Arabic or English). kit = whiteboard (wb-*), explainer (hd-*) or all. Returns up to 8 element names ranked by meaning; use the first that fits and do not repeat the same one on consecutive scenes.", JSONObject().put("line", s("the script line or the idea")).put("kit", s("whiteboard|explainer|all")).put("count", n("max results, default 8")), listOf("line")))
         a.put(fn("make_element", "CREATE a new catalog element yourself when the bundled ones do not have what the line needs (a hand, a pen, a specific object). svg = complete <svg> with a viewBox, plain vector shapes only; use {c1} for the main ink and {c2} for the accent fill so the style can recolour it. Draw a RECOGNISABLE object: simple clean silhouette plus 1-2 detail strokes, consistent stroke width, centred in the viewBox, nothing cut off. Quality-gated: the app renders it and rejects empty, solid-block or broken drawings (fix and retry). Saved permanently under name; use it with add_element. Prefer kit elements first (suggest_art); use this for what is missing. In the whiteboard kit keep the marker look: stroke-width ~3.4 on a 100x100 box, round caps, fill {c2} at fill-opacity .38.", JSONObject().put("name", s("letters, digits, - _ (max 40); start whiteboard ones with wb-")).put("svg", s("complete svg markup")).put("tags", s("english keywords for suggest_art, space separated")).put("width", n("default width as a fraction of the canvas, 0.05-1, default 0.2")), listOf("name", "svg")))
-        a.put(fn("find_element", "Search the internet (Wikimedia Commons, free licences) for a vector drawing of anything: hand, pen, laptop... Returns candidate SVG urls; then call fetch_element with the best one. Use when make_element would be too crude.", JSONObject().put("query", s("what to find, in English, e.g. 'hand pointing icon'")).put("count", n("1-8")), listOf("query")))
+        a.put(fn("find_element", "Search the internet (Wikimedia Commons, Iconify icon sets, Openverse SVG; all keyless, free licences) for a vector drawing of anything: hand, pen, laptop... Returns candidate SVG urls; then call fetch_element with the best one. Use when make_element would be too crude.", JSONObject().put("query", s("what to find, in English, e.g. 'hand pointing icon'")).put("count", n("1-8")), listOf("query")))
         a.put(fn("fetch_element", "Download a drawing from a url found with find_element (svg is quality-checked and recoloured placeholders are added when missing; png/jpg/webp become an image element) and save it in the catalog under name. Then use add_element. Credit: Wikimedia Commons files are free-licence; the source url is stored in the tags.", JSONObject().put("url", s("https url of an .svg/.png file")).put("name", s("letters, digits, - _ (max 40)")).put("tags", s("english keywords")).put("width", n("fraction of canvas, default 0.2")), listOf("url", "name")))
         a.put(fn("choose_style", "STYLE FIRST: pick the video style for this project before building. style = ${Styles.ALL.joinToString("|") { it.id }}|auto (auto picks from topic). Returns the style kit: palette, fonts, backgrounds, recipes, transitions, caption style, look, music mood and the style's directing rules. Videos must not all look alike: the app remembers the last styles and varies palette and backgrounds. If the user named a style use it; if the topic is ambiguous or sensitive (religion) ask first. Call once at the start, then follow the kit.", JSONObject().put("style", s("style id or auto")).put("topic", s("the video topic or script in one or two lines")).put("seed", n("optional number to vary the palette")), listOf("topic")))
         a.put(fn("sound_director", "Ask the SOUND DIRECTOR (a separate decision model, it never makes audio). mode plan: give script (or the plan text), style, seconds, voice (yes/no) and get mood, genre, tempo, instruments, volume, avoid-list, 3 English music search queries and timed sound-effect cues. mode rank: give script (topic/mood) and candidates (one track per line: title, creator, length) and get a ranking and a reject list. Call it BEFORE choosing music and use its queries in search_media; never put music in a video without it when the topic is serious (war, psychology, religion).", JSONObject().put("mode", s("plan|rank")).put("script", s("script, plan or topic")).put("style", s("video style")).put("seconds", n("video length")).put("voice", s("yes|no")).put("candidates", s("tracks, one per line")), listOf("script")))
@@ -585,7 +585,7 @@ QUALITY BAR
 - Be inventive: diagrams from shapes and arrows, numbered steps, big numbers, icons from search_media (icon), paper cut-out look = layered rounded shapes with a soft shadow.
 
 RULES
-- ELEMENTS: use the kit first (suggest_art finds the right drawing for a line). If nothing fits (a hand, a pen, a specific object): find_element then fetch_element for a real vector from the internet, or make_element to draw a clean one yourself; both are quality-checked, saved to the catalog and then used with add_element. Never leave a scene with a wrong or random drawing.
+- ELEMENTS: use the kit first (suggest_art finds the right drawing for a line). If nothing fits (a hand, a pen, a specific object): find_element then fetch_element for a real vector from the internet, or make_element to draw a clean one yourself; both are quality-checked, saved to the catalog and then used with add_element. Never leave a scene with a wrong or random drawing. GRAPHICS ARE NOT PHOTOS: a graphic (object, icon, sticker, hand, logo, character, diagram part) must go through the element pipeline, never be pasted raw. Order: suggest_art, then find_element + fetch_element (vector, transparent), then make_element. Use search_media type image ONLY for real photos or footage the story needs (people, places, events, backgrounds), and then adapt each one to the scene: fit contain or a deliberate crop, rounded or framed with a margin, soft shadow, the kit's filter or palette, sized to the layout and kept clear of text. A photo with a white or plain backdrop that is meant as a graphic is not usable as is: fetch a vector or transparent PNG instead, or draw it. Never place a downloaded file full-bleed unless it is the background on purpose. This is the DEFAULT behaviour like a Canva-style editor: whenever a scene needs any graphic, get it yourself without being asked (library search with suggest_art / find_element, else design it with make_element), adapt it to the scene, and only then place it.
 - STYLE FIRST: before building call choose_style (the user's named style, else auto from the topic; ask when religion or the topic is ambiguous). Then call sound_director (mode plan) before choosing music, and use its queries and mood in search_media; if a fetched track or photo does not fit, reject_media it and search again. Follow the style kit; never reuse the same template or the same drawing for different lines.
 - Workflow for any video longer than ~10s: choose_style, plan_style, plan_scenes, then for each scene: set_scene building, build it, check_timeline, inspect_frames (1-2 times inside that scene), fix, set_scene verified; finally merge_scenes. Vary backgrounds per scene (add_background_art with different style/seed, or search_media images/video) and never use the same plain gradient everywhere.
 - Fonts: for Arabic text call set_font once (Tajawal, Cairo, Almarai, Amiri...) before adding text. Use svg_template for lower thirds, callouts, arrows, badges, frames, gradients and vignettes instead of writing SVG by hand. Locked clips (locked=true) and hidden ones are the user's decisions: never change or delete locked clips.
@@ -617,6 +617,31 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
     }
 
     private var curMax = 0
+
+    /** Extra keyless vector sources for find_element: Iconify (200k+ open icons across sets) and Openverse SVG (CC/public-domain drawings). Never throws. */
+    private fun extraVectors(q: String, n: Int): String {
+        val sb = StringBuilder()
+        val enc = java.net.URLEncoder.encode(q, "UTF-8")
+        try {
+            val t = File.createTempFile("fi", ".json")
+            if (Http.download("https://api.iconify.design/search?limit=${n + 4}&query=$enc", t, 200_000L).startsWith("ok")) {
+                val arr = JSONObject(t.readText()).optJSONArray("icons")
+                if (arr != null) for (i in 0 until Math.min(n, arr.length())) { val id = arr.getString(i); val pr = id.substringBefore(':'); val nm = id.substringAfter(':')
+                    sb.append("iconify:").append(id).append(" -> https://api.iconify.design/").append(pr).append('/').append(nm).append(".svg?height=256\n") }
+            }
+            t.delete()
+        } catch (_: Throwable) {}
+        try {
+            val t = File.createTempFile("fo", ".json")
+            if (Http.download("https://api.openverse.org/v1/images/?extension=svg&page_size=${n}&q=$enc", t, 300_000L).startsWith("ok")) {
+                val arr = JSONObject(t.readText()).optJSONArray("results")
+                if (arr != null) for (i in 0 until arr.length()) { val o = arr.getJSONObject(i); val u = o.optString("url")
+                    if (u.startsWith("https://") && u.substringBefore('?').lowercase().endsWith(".svg")) sb.append("openverse:").append(o.optString("title").replace('\n', ' ').take(50)).append(" (").append(o.optString("license")).append(") -> ").append(u).append('\n') }
+            }
+            t.delete()
+        } catch (_: Throwable) {}
+        return sb.toString()
+    }
     private fun isGoogle() = prefs.baseUrl.contains("googleapis.com")
 
     /** Gemini's OpenAI-compatible endpoint is strict: object schemas need properties, no-arg functions must omit parameters, no private keys in messages. */
@@ -1004,12 +1029,12 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     val tmp = File.createTempFile("fe", ".json")
                     val u = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=${args.optInt("count", 6).coerceIn(1, 8) + 4}&prop=imageinfo&iiprop=url|mime|size&format=json&gsrsearch=" + java.net.URLEncoder.encode("filetype:drawing $q", "UTF-8")
                     val r = Http.download(u, tmp, 400_000L)
-                    if (!r.startsWith("ok")) { tmp.delete(); "error: search failed ($r)" } else try {
+                    if (!r.startsWith("ok")) { tmp.delete(); val ex = extraVectors(q, args.optInt("count", 6).coerceIn(1, 8)); if (ex.isEmpty()) "error: search failed ($r)" else ex } else try {
                         val pages = JSONObject(tmp.readText()).optJSONObject("query")?.optJSONObject("pages"); val out = StringBuilder(); var n = 0
                         if (pages != null) for (k in pages.keys()) { val ii = pages.getJSONObject(k).optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
                             if (ii.optString("mime") != "image/svg+xml" || n >= args.optInt("count", 6).coerceIn(1, 8)) continue
                             out.append(pages.getJSONObject(k).optString("title")).append(" -> ").append(ii.optString("url").substringBefore('?')).append('\n'); n++ }
-                        tmp.delete(); if (n == 0) "no svg found for '$q': try other English words, or draw it with make_element" else out.toString()
+                        tmp.delete(); val ex = extraVectors(q, args.optInt("count", 6).coerceIn(1, 8)); out.append(ex); if (n == 0 && ex.isEmpty()) "no svg found for '$q': try other English words, or draw it with make_element" else out.toString()
                     } catch (e: Throwable) { tmp.delete(); "error: ${e.message}" }
                 }
                 "fetch_element" -> {
@@ -1017,7 +1042,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     val tmp = File.createTempFile("fe", ".dl"); val r = Http.download(url, tmp, 1_500_000L)
                     if (!r.startsWith("ok")) { tmp.delete(); "error: download failed ($r)" } else {
                         val low = url.substringBefore('?').lowercase(); val tg = (args.optString("tags") + " src " + url.substringAfter("//").substringBefore('/')).trim()
-                        val out = if (low.endsWith(".svg")) Registry.addCustomElement(args.optString("name"), tmp.readText(), tg, args.optDouble("width", 0.2))
+                        val out = if (low.endsWith(".svg")) Registry.addCustomElement(args.optString("name"), tmp.readText().replace("currentColor", "{c1}"), tg, args.optDouble("width", 0.2))
                             else if (low.endsWith(".png") || low.endsWith(".jpg") || low.endsWith(".jpeg") || low.endsWith(".webp")) { val f = File(tmp.parentFile, "dl_" + System.nanoTime() + "." + low.substringAfterLast('.')); tmp.copyTo(f, true); val x = Registry.registerFile("image", args.optString("name"), f); f.delete(); x }
                             else "error: only .svg, .png, .jpg or .webp urls"
                         tmp.delete(); out
@@ -1078,8 +1103,12 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     val (cw, ch) = canvas()
                     val orient = args.optString("orientation").ifEmpty { if (ch > cw * 1.1) "portrait" else if (cw > ch * 1.1) "landscape" else "square" }
                     host.say("\uD83D\uDD0E ${args.optString("type")}: ${args.optString("query")}")
-                    MediaSearch.run(project, prefs, args.optString("type"), args.optString("query"), args.optString("source", "auto").ifEmpty { "auto" }.lowercase(),
+                    val mr = MediaSearch.run(project, prefs, args.optString("type"), args.optString("query"), args.optString("source", "auto").ifEmpty { "auto" }.lowercase(),
                         if (args.has("count")) args.optInt("count") else 5, if (args.has("download")) args.optInt("download") else 2, orient, args.optString("color"))
+                    val ty = args.optString("type").lowercase()
+                    if (ty == "icon" || ty == "vector") mr + "\n[Hint: this is a GRAPHIC. Do not place the file raw with add_clip. Use find_element then fetch_element (or make_element) so it is quality-checked, recoloured to the kit and placed with add_element.]"
+                    else if (ty == "image" || ty == "") mr + "\n[Hint: photos are for real scenes only. Place each one deliberately: fit, rounded or framed, margin, soft shadow, the kit's filter, away from text. If you needed a drawing or object graphic, use suggest_art / find_element + fetch_element / make_element instead.]"
+                    else mr
                 }
                 "add_svg" -> {
                     var svgText = args.optString("svg")
