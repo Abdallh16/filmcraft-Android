@@ -62,12 +62,37 @@ object Skills {
 - A concept is drawn as a small story: cause then effect with an arrow between (person > idea bulb > result chart). Use suggest_art for each noun; if the kit has nothing, make_element a SIMPLE shape drawing (circles, lines, rounded rects), never a detailed realistic SVG.
 - Transitions: wipe or slide, never fancy. Keep a calm 5-8 s per scene. End with a one-line takeaway in the accent colour."""),
         Triple("b_story", "Illustrated story (e.g. Newton and the apple)",
-            """ILLUSTRATED STORY VIDEO, use ONLY for a story or biography video (tells a short true or classic story with composed drawings):
-- Write 6-9 beats from the facts (research_topic when it is real history): setting, character, event, the question it raised, the result, why it matters. One beat = one scene of 4-7 s.
-- Compose each scene from layers, not one picture: sky or paper background, ground line, a tree or building, the character as a simple figure, ONE prop that carries the story (the apple), then the caption. Name the parts in the plan (e.g. tree, apple, man sitting, sun, stars).
-- Show the key action with motion: the apple falls (keyframes y, ease in, 0.6 s), the character looks up, an idea bulb pops, a diagram arrow appears. Use real photos only for the portrait or the place (Woolsthorpe Manor, Principia page) and frame them like a postcard with a soft shadow, never full screen.
-- Facts exactly from the research pack (names, years). If you are unsure of a detail, leave it out. Keep the narration simple and warm.
-- Colour: one palette for all scenes (warm paper, deep blue night sky, green hill, red apple). Hand-drawn feel: slightly rotated labels, marker font."""),
+            """ILLUSTRATED STORY VIDEO, use ONLY for a story, biography or "the story of" video. Composed drawings from the kit, not photos.
+- 6-9 beats from the facts (research_topic when real): hook, setting, character, the event, the question, the result, why it matters. One beat = one scene, 4-7 s, voice-over and a 2-8 word caption.
+- Each scene is LAYERED with add_element (suggest_art / find_element finds the names): 1) sky background st-night-sky or st-day-sky (full canvas, layer -9), 2) ground st-ground-hill at the bottom (y 0.62, w 1.0), 3) the setting piece (st-apple-tree w 0.38 right side, st-cottage w 0.2 left, st-earth, st-moon), 4) the character (st-newton-sitting or st-newton-looking-up, w 0.15, y 0.72), 5) ONE prop that carries the story (st-apple w 0.06), 6) a signal (st-lightning-idea, st-thought-bubble, st-gravity-arrows), 7) the caption text on top (y 0.1 headline or y 0.9 lower line). Max 7 layers.
+- Show the key action with set_keyframes: the apple falls (y from 0.4 to 0.72, 0.7 s, ease-in), the idea flash pops (scale 0 to 1.2 to 1), arrows fade in. Appear in the order the narrator says it, 0.4-0.8 s apart.
+- Science beats use st-orbit, st-equation, st-principia-book, st-quill, st-telescope, st-prism, st-atom, st-flask. Real photos only for a portrait or a real place, framed like a postcard with a soft shadow, never full screen and never of people without clothes.
+- Same palette across scenes (night blue 0B1D3A, day sky, green hills, red apple, gold FFD166 for highlights). Facts exactly from the research pack. Unsure detail: leave it out."""),
+        Triple("b_dark_psych", "Dark psychology style (النفسية)",
+            """DARK PSYCHOLOGY VIDEO, use ONLY when the style is dark psychology / مانيبيوليشن / النفسية.
+- Look: near-black background (0B0F1A or 111827), ONE accent (blood red DC2626 or cold cyan 22D3EE), white text, heavy contrast, a vignette (add_background_art), slow push-in on every shot, subtle grain. Bold sans text, 2-6 words, never a paragraph.
+- Visual language is symbolic, never photos of random people: ds-head-silhouette, ds-keyhole-head, ds-puppet-strings, ds-chain, ds-broken-mirror, ds-spiral, ds-maze, ds-eye-watching, ds-smile-mask, ds-shadow-figure, plus st-lightning-idea, dr-spotlight-cone. One symbol per scene, centered, w 0.3-0.4, with the accent colour as color. Then ONE short caption.
+- Structure: hook line that names the fear or desire (first 2 s), the tactic named in 3 words, how it works in 2 steps (symbol changes: e.g. strings appear, then the figure moves), the warning sign, the defence. 8-12 scenes of 3-5 s.
+- Pace: cut every 3-4 s, transitions fade or zoom-in, low drone music (sound_director), a short hit sound on each new caption. Text appears word by word (typewriter, rtl for Arabic).
+- Ethics: explain how manipulation works so people can protect themselves; never teach abusing a real person and never target a named person or group."""),
+        Triple("b_docu", "Documentary style",
+            """DOCUMENTARY VIDEO, use ONLY when the style is documentary. Real evidence first.
+- Call use_skill documentary, then research_topic, then propose_media and wait for approval. Build ONLY from approved photos plus kit elements for maps, dates and numbers. Every photo scene must show the subject named in that scene's idea; if no approved photo fits, use a map (st-orbit, wb-globe), a timeline bar, a big date, or a kit illustration instead of an unrelated photo.
+- Per scene: archive photo framed like paper (fit contain, soft shadow, 2-4 degree rotation), a date or place label (small caps), a one-line caption, slow push-in 3-6 percent. Alternate photo scenes with a text-only fact card, a map scene and a quote card so it does not become a slideshow.
+- Style: sepia or desaturated grade (filter doc-grit or vintage), serif titles, calm music, narration pace 2-3 words per second. Facts only from the research pack: years, names, places exactly. Cite sources in the last card.
+- Never use nude or violent images; for war and disasters prefer maps, documents, objects and wide shots."""),
+        Triple("b_drama", "Drama style",
+            """DRAMA VIDEO, use ONLY when the style is drama or emotional storytelling.
+- Emotion first: one feeling per scene (loss, hope, betrayal, pride). Parts: dr-masks, dr-curtain (background), dr-spotlight-cone, dr-tear, dr-heart-broken, stk-sad, stk-lonely, stk-heart, stk-fall, stk-trophy, moon-stars. The character is a stickman or st-newton-style figure placed small in a big empty frame so the scene feels lonely or tense.
+- Dynamics: slow zoom-in toward the character, a spotlight cone appears on the key line, background goes darker at the low point and warmer at the resolution. Hold a still frame 1-2 s after the key line (silence), then music rises.
+- Structure: calm normal life, the break, the struggle (3 beats, getting darker), the turning point, the resolution. 8-12 scenes. Short lines, spoken as dialogue or narration; text only on key lines.
+- Colour: one cold colour for pain (navy, grey) and one warm for hope (gold, orange), never more than 3 colours in a scene."""),
+        Triple("b_stickman", "Stickman style",
+            """STICKMAN VIDEO, use ONLY when the style is stickman.
+- Figures: stk-stand, stk-point, stk-think, stk-walk, stk-run, stk-sit, stk-cheer, stk-sad, stk-shrug, stk-wave, stk-woman, stk-boss, stk-group, stk-phone, stk-read, stk-idea, stk-tired, stk-handshake, stk-teacher, stk-lift, stk-crowd, stk-lonely, stk-heart, stk-trophy, stk-bike. Pick the pose that matches the narration word (think, run, sad). Ground line stk-ground under the feet.
+- Scene = background (plain colour or bg-flat-sky), ground line, 1-2 stickmen (w 0.18-0.25), 1-3 props from the kit (ic-lightbulb, ic-chart-up, ic-coin, fl-house, st-apple-tree), one speech or thought bubble (st-thought-bubble) with 2-6 words. Props pop in when named; figures slide in or bounce (anim pop).
+- Humour and clarity: exaggerate the action, one gag per scene at most, same figure colour for the same character through the video, different accent colour per second character.
+- Pace 3-5 s per scene, music light and playful, whoosh on each prop."""),
         Triple("b_doc_collage", "Documentary collage (news, war, history, explainers)",
             """DOCUMENTARY EDITORIAL COLLAGE (layered paper-cutout motion graphics; summarised from the user's own master prompt). Use for news, war, political, historical, economic, cultural and educational documentaries. Default canvas 16:9 landscape, 30 fps, unless the user says otherwise.
 - Voice-over drives everything: if a voice-over or timed transcript exists, time every card to the spoken word (import_transcript). Without it, use estimated timings and say so; never claim final sync. Never cut or alter the voice. Do not add an intro or outro nobody asked for.
