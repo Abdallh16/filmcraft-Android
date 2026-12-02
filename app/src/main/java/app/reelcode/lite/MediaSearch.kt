@@ -332,6 +332,7 @@ object MediaSearch {
         val credits = File(project.dir, "assets/credits.txt")
         for ((i, it) in items.withIndex()) {
             val line = "[${i + 1}] \"${it.title}\" by ${it.creator}, ${it.license}" + (if (it.w > 0) ", ${it.w}x${it.h}" else "") + (if (it.dur > 0) ", ${"%.1f".format(it.dur)}s" else "")
+            if (Safety.unsafe(it.title)) { sb.append("[${i + 1}] REJECTED by the content filter (sensitive title), not downloaded. Choose another result.\n"); continue }
             if ((kind == "image" || kind == "video") && src in listOf("wikimedia", "openverse", "loc", "archive", "nasa") && relevance(query, it.title) == 0.0) { sb.append("$line\n    REJECTED (title shares no word with '${query}', not downloaded)\n"); continue }
             val known = it.urls.firstNotNullOfOrNull { u -> if (u.isEmpty()) null else MediaLib.byUrl(u) }
             if (known != null && known.optString("id") in skipIds) continue
@@ -392,6 +393,8 @@ object PublicCopy {
     fun remove(pub: String) { try { if (pub.startsWith("Pictures/") || pub.startsWith("Movies/") || pub.startsWith("Music/")) File(android.os.Environment.getExternalStorageDirectory(), pub).delete() } catch (_: Throwable) {} }
     /** Returns the human path (e.g. "Pictures/ReelCode/Fetched/photo.jpg") or null when the copy failed. */
     fun copy(src: File, kind: String): String? {
+        return null // since v0.17.0 fetched media stays private inside the app; nothing is copied to the gallery or file manager
+        @Suppress("UNREACHABLE_CODE")
         val ctx = Session.app
         val (dirName, rel) = folderFor(kind)
         try {
@@ -411,5 +414,28 @@ object PublicCopy {
         } catch (_: Throwable) {}
         try { val d = File(ctx.getExternalFilesDir(null), "Fetched").apply { mkdirs() }; src.copyTo(File(d, src.name), true); return "Android/data/${ctx.packageName}/files/Fetched/${src.name}" } catch (_: Throwable) {}
         return null
+    }
+}
+
+
+/** Content-safety gate for fetched media: sensitive titles/categories are rejected before download, and old public copies are removed. */
+object Safety {
+    private val BAD = Regex("(?i)(\\bnude|\\bnudes\\b|nudity|naked|topless|bare[- ]?breast|breasts?\\b|nipple|erotic|porn|sexual|\\bsex\\b|sexy|lingerie|underwear|bikini|swimsuit|undress|striptease|fetish|genital|vagina|penis|buttocks|bather|bathers|odalisque|naturist|nudist|aphrodite|venus\\b|\\bakt\\b|desnud|\u0639\u0627\u0631\u064a|\u0639\u0627\u0631\u064a\u0629|\u0639\u0631\u0627\u0629|\u0625\u0628\u0627\u062d\u064a|\u062c\u0646\u0633\u064a|\u0645\u0644\u0627\u0628\u0633 \u0633\u0628\u0627\u062d\u0629)")
+    fun unsafe(vararg texts: String?): Boolean = texts.any { !it.isNullOrBlank() && BAD.containsMatchIn(it) }
+
+    /** Removes copies earlier versions put in the gallery/file manager (Pictures|Movies|Music/ReelCode/Fetched). Own files only; never throws. */
+    fun cleanupPublic(ctx: android.content.Context) {
+        Thread {
+            try {
+                for (dirName in listOf(android.os.Environment.DIRECTORY_PICTURES, android.os.Environment.DIRECTORY_MOVIES, android.os.Environment.DIRECTORY_MUSIC)) {
+                    try { File(android.os.Environment.getExternalStoragePublicDirectory(dirName), "ReelCode/Fetched").deleteRecursively() } catch (_: Throwable) {}
+                }
+                if (android.os.Build.VERSION.SDK_INT >= 29) for (col in listOf(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI, android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)) {
+                    try { ctx.contentResolver.delete(col, "relative_path LIKE ?", arrayOf("%ReelCode/Fetched%")) } catch (_: Throwable) {}
+                }
+                try { File(ctx.getExternalFilesDir(null), "Fetched").deleteRecursively() } catch (_: Throwable) {}
+                DebugLog.log("safety: removed old public copies of fetched media")
+            } catch (_: Throwable) {}
+        }.start()
     }
 }
