@@ -1439,23 +1439,14 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
     /** After an export: waits for the render record, then asks him to rate it. Ratings steer the next videos. */
     private fun maybeRating(t0: Long) {
         val dir = Session.project.dir.parentFile
-        Thread {
-            var id = ""
-            for (i in 0 until 20) {
-                val lr = Variety.lastRender(dir)
-                if (lr != null && lr.optLong("t", 0L) >= t0 - 2000L) { id = lr.optString("id"); break }
-                try { Thread.sleep(500) } catch (_: Throwable) { break }
-            }
-            if (id.isEmpty()) return@Thread
-            Session.main.post {
-                try {
-                    val labels = arrayOf("5 نجوم  ممتاز", "4 نجوم  حلو", "3 نجوم  مقبول", "نجمتين  ضعيف", "نجمة  وحش")
-                    AlertDialog.Builder(this).setTitle("قيّم الفيديو (الوكيل بيتعلم ذوقك)")
-                        .setItems(labels) { _, i -> val stars = 5 - i; Variety.rate(Session.app, dir, id, stars); Toast.makeText(this, "اتسجل: $stars/5", Toast.LENGTH_SHORT).show() }
-                        .setNegativeButton("بعدين", null).show()
-                } catch (_: Throwable) {}
-            }
-        }.start()
+        val id = Variety.lastRender(dir)?.optString("id").orEmpty()
+        if (id.isEmpty()) { DebugLog.log("rating: no render record"); return }
+        try {
+            val labels = arrayOf("5 \u0646\u062c\u0648\u0645  \u0645\u0645\u062a\u0627\u0632", "4 \u0646\u062c\u0648\u0645  \u062d\u0644\u0648", "3 \u0646\u062c\u0648\u0645  \u0645\u0642\u0628\u0648\u0644", "\u0646\u062c\u0645\u062a\u064a\u0646  \u0636\u0639\u064a\u0641", "\u0646\u062c\u0645\u0629  \u0648\u062d\u0634")
+            AlertDialog.Builder(this).setTitle("\u0642\u064a\u0651\u0645 \u0627\u0644\u0641\u064a\u062f\u064a\u0648 (\u0627\u0644\u0648\u0643\u064a\u0644 \u0628\u064a\u062a\u0639\u0644\u0645 \u0630\u0648\u0642\u0643)")
+                .setItems(labels) { _, i -> val stars = 5 - i; Variety.rate(Session.app, dir, id, stars); Toast.makeText(this, "\u0627\u062a\u0633\u062c\u0644: $stars/5", Toast.LENGTH_SHORT).show() }
+                .setNegativeButton("\u0628\u0639\u062f\u064a\u0646", null).setCancelable(true).show()
+        } catch (e: Throwable) { DebugLog.log("rating dialog failed: " + e.message) }
     }
 
     /** Whole-video review: code metrics + a vision pass over first/boundary/last frames + a storyboard for the controller model. */
@@ -1749,6 +1740,9 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                         addActionBubble("✅ تم الحفظ في المعرض / Saved to Gallery: $where\n$stats",
                             "Open" to { openVideo(saved.second) }, "Share" to { shareVideo(saved.second) })
                         Toast.makeText(this, "Saved: $where", Toast.LENGTH_LONG).show()
+                        try { val pj = File(Session.project.dir.parentFile, "plan.json"); val plan0 = if (pj.exists()) JSONObject(pj.readText()) else null
+                            Variety.record(Session.app, Session.project.dir.parentFile, Session.tl.root, plan0, "export $name") } catch (e: Throwable) { DebugLog.log("record failed: " + e.message) }
+                        try { Cleanup.afterExport(Session.project, Session.tl.root) } catch (e: Throwable) { DebugLog.log("cleanup failed: " + e.message) }
                         maybeRating(expT0)
                         finish("ok: saved to gallery at $where. $stats")
                     }
