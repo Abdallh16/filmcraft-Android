@@ -1395,6 +1395,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             return result
         }
         if (name == "inspect_frames") return inspectFrames(args)
+        if (name == "ask_direction") return askDirection(args)
         if (name == "review_video") return reviewVideo()
         Session.main.post {
             try {
@@ -1410,6 +1411,51 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
         }
         latch.await(30, TimeUnit.SECONDS)
         return result
+    }
+
+    /** Asks him which direction the video should take, from the ratings database. Blocks the turn until he picks (or 4 minutes). */
+    private fun askDirection(args: JSONObject): String {
+        val opts = args.optJSONArray("options") ?: return "ok: no options, decide yourself"
+        if (opts.length() == 0) return "ok: no options, decide yourself"
+        val labels = ArrayList<String>()
+        for (i in 0 until opts.length()) { val o = opts.getJSONObject(i); labels.add(o.optString("ar") + "\n" + o.optString("en")) }
+        val latch = CountDownLatch(1)
+        var key = "auto"
+        Session.main.post {
+            try {
+                AlertDialog.Builder(this).setTitle("تحب الفيديو يطلع إزاي؟")
+                    .setItems(labels.toTypedArray()) { _, i -> key = opts.getJSONObject(i).optString("key"); latch.countDown() }
+                    .setNegativeButton("سيبها عليا") { _, _ -> key = "auto"; latch.countDown() }
+                    .setCancelable(false).create().show()
+            } catch (_: Throwable) { latch.countDown() }
+        }
+        latch.await(240, TimeUnit.SECONDS)
+        Variety.saveDirection(Session.project.dir.parentFile, key, "")
+        var en = key
+        try { for (i in 0 until opts.length()) if (opts.getJSONObject(i).optString("key") == key) en = opts.getJSONObject(i).optString("en") } catch (_: Throwable) {}
+        return "ok: he chose '$en'. Follow that choice."
+    }
+
+    /** After an export: waits for the render record, then asks him to rate it. Ratings steer the next videos. */
+    private fun maybeRating(t0: Long) {
+        val dir = Session.project.dir.parentFile
+        Thread {
+            var id = ""
+            for (i in 0 until 20) {
+                val lr = Variety.lastRender(dir)
+                if (lr != null && lr.optLong("t", 0L) >= t0 - 2000L) { id = lr.optString("id"); break }
+                try { Thread.sleep(500) } catch (_: Throwable) { break }
+            }
+            if (id.isEmpty()) return@Thread
+            Session.main.post {
+                try {
+                    val labels = arrayOf("5 نجوم  ممتاز", "4 نجوم  حلو", "3 نجوم  مقبول", "نجمتين  ضعيف", "نجمة  وحش")
+                    AlertDialog.Builder(this).setTitle("قيّم الفيديو (الوكيل بيتعلم ذوقك)")
+                        .setItems(labels) { _, i -> val stars = 5 - i; Variety.rate(Session.app, dir, id, stars); Toast.makeText(this, "اتسجل: $stars/5", Toast.LENGTH_SHORT).show() }
+                        .setNegativeButton("بعدين", null).show()
+                } catch (_: Throwable) {}
+            }
+        }.start()
     }
 
     /** Whole-video review: code metrics + a vision pass over first/boundary/last frames + a storyboard for the controller model. */
@@ -1500,6 +1546,8 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
             "13 FLAT BACKGROUND (always HIGH): one plain colour or a bare gradient behind the scene with no scenery, pattern or texture.\n" +
             "14 CRUDE ART (HIGH): shapes that look like placeholders (plain circles for a tree, a blob for an apple), wrong proportions, items that do not match the idea of the scene.\n" +
             "15 TITLE/CAPTION COLLISION (always HIGH): two texts touching, overlapping or closer than one line height.\n" +
+            "16 SCORED: rate 0-10 each: richness (how full, layered and deep each scene is), variety (do the scenes differ from each other in layout, backdrop and subject), relevance (does the art show what the words say), motion (is something moving in every scene), captions (readable, short lines, no collision, right position). Be strict: 10 only for professional work.\n" +
+            "Before the verdict line write exactly one line: 'SCORES: richness=N, variety=N, relevance=N, motion=N, captions=N'.\n" +
             "Be a harsh art director: never praise, never say 'good enough'. The last line must be 'VERDICT: PASS' only if there is no HIGH finding, otherwise 'VERDICT: REJECT, rebuild the scene'.\n" +
             "Answer in this exact format, max 230 words: one line per finding 'F<frame> | <clip id or area> | <check name> | HIGH or LOW | <what is wrong> | <exact fix: which property to set, to what value>'. HIGH = unreadable, cut off, fake or broken. If a check passes write nothing for it. If there are no findings write exactly 'OK: all 9 checks passed' and name the frames you looked at. " + (if (focus.isNotEmpty()) "Extra focus: $focus" else "")))
         var got = 0
@@ -1701,6 +1749,7 @@ class MainActivity : Activity(), Host, TimelineView.Callbacks {
                         addActionBubble("✅ تم الحفظ في المعرض / Saved to Gallery: $where\n$stats",
                             "Open" to { openVideo(saved.second) }, "Share" to { shareVideo(saved.second) })
                         Toast.makeText(this, "Saved: $where", Toast.LENGTH_LONG).show()
+                        maybeRating(expT0)
                         finish("ok: saved to gallery at $where. $stats")
                     }
                 }.start()
