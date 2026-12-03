@@ -106,4 +106,14 @@ object MediaLib {
     fun delete(id: String) = synchronized(lock) { val a = load(); for (i in 0 until a.length()) { val e = a.getJSONObject(i); if (e.optString("id") == id) { try { file(e).delete() } catch (_: Throwable) {}; a.remove(i); save(); break } } }
     fun all(): List<JSONObject> = synchronized(lock) { val a = load(); (0 until a.length()).map { a.getJSONObject(it) }.sortedByDescending { it.optLong("added") } }
     fun totalBytes(): Long = all().sumOf { try { file(it).length() } catch (_: Throwable) { 0L } }
+
+    /** Keeps the library under capBytes: evicts the least used, then oldest, entries. Returns how many were removed. */
+    fun trim(capBytes: Long): Int {
+        var removed = 0
+        var total = totalBytes()
+        if (total <= capBytes) return 0
+        val order = all().sortedWith(compareBy({ it.optInt("uses") }, { it.optLong("added") }))
+        for (e in order) { if (total <= capBytes) break; val sz = try { file(e).length() } catch (_: Throwable) { 0L }; delete(e.optString("id")); total -= sz; removed++ }
+        return removed
+    }
 }
