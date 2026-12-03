@@ -380,7 +380,6 @@ object Variety {
 
     /** True when there is a database to draw on and he has not picked a direction for this video yet. */
     fun needsDirection(ctx: Context, dir: File): Boolean {
-        if (history(ctx, dir).isEmpty()) return false
         return direction(dir) == null
     }
 
@@ -389,7 +388,7 @@ object Variety {
         val f = File(dir.parentFile, "usertext.txt")
         if (!f.exists()) false else {
             val last = f.readLines().lastOrNull { it.isNotBlank() } ?: ""
-            Regex("(?i)(من غير أسئلة|من غير سؤال|على طول|اختار انت|اختار أنت|انزل|يلا ابدأ|just pick|no questions|you decide|don't ask)").containsMatchIn(last)
+            Regex("(?i)(من غير أسئلة|من غير سؤال|اختار انت|اختار أنت|يلا ابدأ|just pick|no questions|you decide|don't ask)").containsMatchIn(last)
         }
     } catch (_: Throwable) { false }
 
