@@ -259,10 +259,18 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
     private var inspectCount = 0
     private var inspectAtDone = 0
     private var lastVerdictReject = false
-    private fun plan(): JSONObject? = try { if (planFile.exists()) JSONObject(planFile.readText()) else null } catch (_: Throwable) { null }
+    private var rejectStreak = 0
+    private var varRejects = 0
+    private val planAltFile = File(project.dir.parentFile, "plan_alt.json")
+    private fun plan(): JSONObject? = try {
+        if (planFile.exists()) JSONObject(planFile.readText()) else if (planAltFile.exists()) JSONObject(planAltFile.readText()) else null
+    } catch (_: Throwable) { null }
 
 
     private val EXTRA = """
+
+DIRECTION FIRST: once the app has earlier renders, call ask_direction BEFORE save_plan. It shows the user the formula he rated high and a fresh direction, and saves his pick; planning before asking is refused. If he picked a formula he liked, keep that look and make it better; if he picked new, change the elements, transitions, camera and music.
+VARIETY: every video must differ from the last ones. The app keeps a database of every render (elements, transitions, zoom, music, variant, score, his rating) and the variety brief below is binding. Never rebuild a previous video; the judge rejects repeats and the render is blocked.
 
 LIBRARY FIRST: assemble from the library instead of drawing. Call list_registry once per video. Use add_recipe for whole scenes (title_card, quote_card, verse_frame, big_stat, three_points_stack / three_points_row, icon_focus, list_reveal, slide_bullets, kinetic_words, timeline_steps, before_after, question_hook, thought_idea, photo_caption, section_header, lower_name, outro_cta), add_element for icons, shapes, ornaments, dividers, frames and the bg-* patterns (for bg-* elements color = pattern colour and color2 = base colour; they sit at the back), add_sound for sfx (whoosh, pop, ding, impact, riser, sparkle, page-flip, click, chime). Hand-write SVG (add_svg) only when nothing in the library fits, and keep it simple. Your creativity goes into choosing, combining, timing and colour, not into raw drawing, which often comes out broken.
 FORMATS: choose the canvas first with set_canvas. Shorts/reels/TikTok 9:16 (15-60 s, a new visual every 1-3 s, big text). Long videos 16:9 (a change every 3-8 s, chapters with section_header). Square 1:1. Slides 16:9 (6-10 s per slide, slide_bullets, calm motion). Photo stories (ken-burns on images, photo_caption). Recipes scale with the canvas.
@@ -444,10 +452,11 @@ QUALITY GATES: check_timeline must show no BLOCKING issue before render_video. A
         fun arr(d: String) = JSONObject().put("type", "array").put("description", d).put("items", JSONObject().put("type", "object"))
         fun sarr(d: String) = JSONObject().put("type", "array").put("description", d).put("items", JSONObject().put("type", "string"))
         val a = JSONArray()
-        a.put(fn("save_plan", "Save the storyboard ONCE before building anything bigger than a trivial edit. Keep every field a short phrase. The plan is stored by the app and shown to you every turn, so never write plans in your thinking or chat.",
+        a.put(fn("save_plan", "Save the storyboard ONCE before building anything bigger than a trivial edit. Keep every field a short phrase. The plan is stored by the app and shown to you every turn, so never write plans in your thinking or chat. alt=true sends a SECOND candidate plan when the app asked for one (it keeps the higher-scoring storyboard).",
             JSONObject().put("title", s("video title")).put("style", s("look and feel, tone, length"))
                 .put("palette", sarr("4-5 hex colours: background, surface, accent, text, highlight"))
-                .put("scenes", arr("[{n, title, dur (seconds), idea (the ONE visual idea in a phrase, e.g. apple falls on Newton), asset (photo | footage | kit | diagram | drawn | text), query (2-5 English words to search for the photo, footage or kit element; required unless asset is diagram, drawn or text), visual (what is on screen, which graphics/images), text (on-screen words), motion (entrances, transitions), sound}]")), listOf("title", "scenes")))
+                .put("scenes", arr("[{n, title, dur (seconds), idea (the ONE visual idea in a phrase, e.g. apple falls on Newton), asset (photo | footage | kit | diagram | drawn | text), query (2-5 English words to search for the photo, footage or kit element; required unless asset is diagram, drawn or text), visual (what is on screen, which graphics/images), text (on-screen words), motion (entrances, transitions), sound}]"))
+                .put("alt", JSONObject().put("type", "boolean").put("description", "true = second candidate plan for the same video")), listOf("title", "scenes")))
         a.put(fn("update_plan", "Mark a scene done (after you built it) or change it.", JSONObject().put("n", n("scene number")).put("status", s("done or todo")).put("note", s("optional short note")), listOf("n", "status")))
         a.put(fn("get_timeline", "Return the current timeline JSON (canvas, tracks, clips with ids).", JSONObject(), emptyList()))
         a.put(fn("list_files", "List project files (media the user added or downloaded) with sizes.", JSONObject(), emptyList()))
@@ -570,6 +579,9 @@ QUALITY GATES: check_timeline must show no BLOCKING issue before render_video. A
                 .put("y", n("y of the first line, default 0.35")).put("yStep", n("y distance between lines, default 0.1")).put("size", n("px")).put("color", s("#rrggbb"))
                 .put("anim", s("default slide-up")).put("align", s("left|center|right")).put("stroke", n("outline px")).put("bg", s("box #aarrggbb")), listOf("lines")))
         a.put(fn("check_timeline", "Review the timeline like an editor: missing files, text too small or off-canvas, overlaps, black gaps, static images, no sound, pacing. Fix every item it lists, then call it again. It also warns about possible accidental duplicates. Always call it before your final answer.", JSONObject(), emptyList()))
+        a.put(fn("ask_direction", "Ask the user BEFORE planning which direction this video should take, using the ratings database. Shows him 2-3 options (a formula he already rated high, something new, or let you decide) and saves his pick. Required before save_plan once at least one earlier render is in the database.",
+            JSONObject().put("topic", s("the video topic in one line")), emptyList()))
+        a.put(fn("check_variety", "How different is this video from the earlier renders? Returns the variety verdict (ok or REJECTED with what repeats) plus the current score out of 10 on richness, variety, relevance, motion and captions. Call it after choosing the style and again before render_video.", JSONObject(), emptyList()))
         a.put(fn("render_video", "Export the timeline to an MP4 saved in the gallery (Movies/ReelCode). Only when the user asks to export.", JSONObject().put("name", s("file name without extension")), listOf("name")))
         return a
     }
@@ -747,6 +759,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         val lim = prefs.limits(prefs.model)
         val cur = try { compact(host.exec("get_timeline", JSONObject())) } catch (_: Throwable) { "{}" }
         val sysFixed = system + EXTRA + Skills.promptText(Session.app) + planText() + styleText() + Styles.promptText(project.dir.parentFile) + scriptText() + mediaText() + journal.promptText() +
+            Variety.directionText(project.dir.parentFile) + Variety.promptText(Session.app, project.dir.parentFile) +
             "\n\nCURRENT TIMELINE (authoritative and live: the user may have edited it by hand since your last turn; always build on it):\n" + cur
         val toolChars = tools().toString().length
         val budget = ModelLimits.historyChars(lim.ctx, if (curMax > 0) Math.min(curMax, lim.out) else lim.out, sysFixed.length + toolChars / 2)
@@ -760,6 +773,8 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         curLevel = mode
         val tp = Think.plan(prefs.model, mode, maxTok)
         val google = prefs.baseUrl.contains("googleapis.com")
+        // planning turns run hotter so the same request does not produce the same storyboard
+        val temp = if (plan() == null) Math.max(0.85, tp.temp) else tp.temp
         val variants = if (google) listOf(JSONObject()) else tp.variants
         var vi = prefs.thinkIdx(prefs.model, mode).coerceIn(0, variants.size - 1)
         var tries = 0
@@ -768,7 +783,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
             try {
                 DebugLog.log("request max_tokens=$maxTok ctx=${lim.ctx} budgetChars=$budget history=${list.size}/${history.size} thinking=$mode variant=${variant ?: "none"}")
                 host.progress("\uD83E\uDDE0 thinking level: $mode" + (if (chosen == "smart") " (smart)" else ""))
-                val r = throttled(body(prefs.model, msgs, maxTok, variant, tp.temp), tp.idleMs, tp.totalMs)
+                val r = throttled(body(prefs.model, msgs, maxTok, variant, temp), tp.idleMs, tp.totalMs)
                 curMax = maxTok
                 if (vi != prefs.thinkIdx(prefs.model, mode)) prefs.setThinkIdx(prefs.model, mode, vi)
                 DebugLog.log("thinking level=$mode got reasoning=${r.optString("_reasoning", "").length} chars, variant=$vi")
@@ -986,6 +1001,10 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
         if ((name.startsWith("add_") || name in BUILD_TOOLS || name == "svg_template") && name != "add_credits" && mediaPending()) return "error: the photos are waiting for the user's approval. Do not build. End your turn with a short message asking him to pick the photos in the app."
         if (name == "review_video") reviewedTurn = turnSeq
         if (name == "render_video" && reviewedTurn != turnSeq && Session.tl.duration() > 25.0) return "error: run review_video first (whole-video review of flow, pacing and consistency), fix what it finds, then render."
+        if (name == "render_video") {
+            val vb = try { Variety.check(Session.app, project.dir.parentFile, Styles.currentId(project.dir.parentFile), Variety.composition(Session.tl.root, plan())) } catch (_: Throwable) { "" }
+            if (vb.isNotEmpty()) { varRejects++; if (varRejects <= 2) return "error: " + vb }
+        }
         if ((name == "render_video" || name == "merge_scenes")) { val chk = try { host.exec("check_timeline", JSONObject()) } catch (_: Throwable) { "" }; if (chk.contains("BLOCKING")) return "error: blocked until fixed:\n" + chk.take(1800) 
             if (name == "render_video") { val pl = plan(); val scs = pl?.optJSONArray("scenes"); if (scs != null) { val rej = ArrayList<String>(); for (i in 0 until scs.length()) { val w = sceneWindow(pl, scs.getJSONObject(i).optInt("n", i + 1)) ?: continue; val r = try { host.exec("scene_check", JSONObject().put("start", w.first).put("end", w.second)) } catch (_: Throwable) { "ok" }; if (r.startsWith("REJECTED")) rej.add("scene ${scs.getJSONObject(i).optInt("n", i + 1)}: " + r.substringAfter("\n")) }; if (rej.isNotEmpty()) return "error: render blocked, these scenes are too weak (sparse, floating or empty):\n" + rej.joinToString("\n").take(1800) } } }
         return try {
@@ -1003,10 +1022,31 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     }
                     if (bad.isNotEmpty()) return "error: the plan needs a SCENE CONTRACT. Fix and call save_plan again: " + bad.take(8).joinToString("; ") + ". Each scene = one visual idea, the kind of asset it uses, and the exact search words. A graphic is never a random photo."
                     for (i in 0 until sc.length()) { val o = sc.optJSONObject(i) ?: continue; if (!o.has("n")) o.put("n", i + 1); if (!o.has("status")) o.put("status", "todo"); total += o.optDouble("dur", 0.0) }
+                    val alt = args.optBoolean("alt", false)
+                    if (!alt && Variety.needsDirection(Session.app, project.dir.parentFile) && !Variety.bypass(project.dir.parentFile))
+                        return "error: ASK THE USER FIRST. He asked to be asked. Call ask_direction now (one call), then save the plan again following his choice. Do not plan before that."
+                    val styleId = Styles.currentId(project.dir.parentFile)
+                    val varBad = try { Variety.checkPlan(Session.app, project.dir.parentFile, styleId, args) } catch (_: Throwable) { "" }
+                    if (varBad.isNotEmpty() && !alt) return varBad
+                    val ps = Judge.planScore(args)
+                    if (alt && planAltFile.exists()) {
+                        val a0 = try { JSONObject(planAltFile.readText()) } catch (_: Throwable) { null }
+                        planAltFile.delete()
+                        val sa = if (a0 == null) -1.0 else Judge.planScore(a0)
+                        val keepB = ps >= sa
+                        val keep = if (keepB) args else (a0 ?: args)
+                        planFile.writeText(keep.toString()); planTurn = turnSeq
+                        host.say("\uD83D\uDCCB Plan: ${keep.optJSONArray("scenes")?.length() ?: 0} scenes, kept ${if (keepB) "B" else "A"}")
+                        return "ok: kept candidate ${if (keepB) "B" else "A"} (A ${"%.1f".format(sa)}/10 vs B ${"%.1f".format(ps)}/10). Build that one now, scene by scene."
+                    }
+                    if (!alt && ps < 6.5 && sc.length() >= 5) {
+                        planAltFile.writeText(args.toString())
+                        return "ok: candidate A is saved but its storyboard score is low (${"%.1f".format(ps)}/10). Write a SECOND, deliberately different storyboard and call save_plan again with alt=true: a different variant, a different opening beat, a different scene structure and different search words. The app keeps the higher-scoring one and you build that."
+                    }
                     planFile.writeText(args.toString())
                     planTurn = turnSeq
-                    host.say("\uD83D\uDCCB Plan: ${sc.length()} scenes, ${"%.0f".format(total)}s")
-                    "ok: plan saved, ${sc.length()} scenes, about ${"%.0f".format(total)}s. Now build scene 1 (several tool calls in this reply), then continue."
+                    host.say("\uD83D\uDCCB Plan: ${sc.length()} scenes, ${"%.0f".format(total)}s, ${"%.1f".format(ps)}/10")
+                    "ok: plan saved, ${sc.length()} scenes, about ${"%.0f".format(total)}s. Storyboard score ${"%.1f".format(ps)}/10 (${Judge.grade(ps)}). Now build scene 1 (several tool calls in this reply), then continue."
                 }
                 "update_plan" -> {
                     val p = plan() ?: return "error: no plan saved yet"
@@ -1015,7 +1055,8 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     var hit = false
                     if (args.optString("status", "done") == "done") {
                         if (sceneWindow(p, nn) != null && inspectCount == inspectAtDone) return "REJECTED: you have not looked at this scene. Call inspect_frames on 2 times inside scene $nn first (the vision judge is mandatory), fix every finding, then mark it done."
-                        if (lastVerdictReject) return "REJECTED: the vision judge's last verdict was REJECT. Rebuild scene $nn (add backdrop, ground, props, motion; fix collisions), call inspect_frames again, and only mark it done when the verdict is PASS."
+                        if (lastVerdictReject && rejectStreak < 3) return "REJECTED: the vision judge's last verdict was REJECT (attempt $rejectStreak of 3). Rebuild scene $nn (add backdrop, ground, props, motion; fix collisions), call inspect_frames again, and only mark it done when the verdict is PASS."
+                        if (lastVerdictReject) host.say("\u26A0\uFE0F القاضي رفض 3 مرات، بنكمل ونصلّح بعدين")
                     }
                     if (args.optString("status", "done") == "done") { val w = sceneWindow(p, nn); if (w != null) { val r = try { host.exec("scene_check", JSONObject().put("start", w.first).put("end", w.second)) } catch (_: Throwable) { "ok" }; if (r.startsWith("REJECTED")) return r + "\nThen run inspect_frames on this scene and look for anything weak before marking it done again." } }
                     for (i in 0 until sc.length()) { val o = sc.getJSONObject(i); if (o.optInt("n", i + 1) == nn) { o.put("status", args.optString("status", "done")); if (args.has("note")) o.put("note", args.optString("note")); hit = true } }
@@ -1023,6 +1064,24 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     planFile.writeText(p.toString()); if (args.optString("status", "done") == "done") inspectAtDone = inspectCount
                     val left = pendingScenes()
                     if (left.isEmpty()) "ok: all scenes done. Now run check_timeline and fix its review list." else "ok: scene $nn updated. Still to build: ${left.joinToString(",")}"
+                }
+                "check_variety" -> {
+                    val styleId = Styles.currentId(project.dir.parentFile)
+                    val comp = try { Variety.composition(Session.tl.root, plan()) } catch (_: Throwable) { JSONObject() }
+                    val vb = try { Variety.check(Session.app, project.dir.parentFile, styleId, comp) } catch (_: Throwable) { "" }
+                    val det = try { Judge.score(Session.tl.root, plan()) } catch (_: Throwable) { JSONObject() }
+                    (if (vb.isEmpty()) "ok: this video is different enough from the earlier renders.\n" else vb + "\n") +
+                        "SCORE " + "%.1f".format(det.optDouble("total")) + "/10 (" + det.optString("grade") + "): " +
+                        Judge.DIMS.joinToString(", ") { "$it " + "%.1f".format(det.optDouble(it)) } +
+                        (det.optJSONArray("notes")?.let { n -> if (n.length() == 0) "" else "\nWeak: " + (0 until n.length()).joinToString("; ") { n.optString(it) } } ?: "")
+                }
+                "ask_direction" -> {
+                    val styleId = Styles.currentId(project.dir.parentFile)
+                    val seed = try { val f = File(project.dir.parentFile, "variety_seed.txt"); if (f.exists()) f.readText().trim().toLongOrNull() ?: Variety.newSeed(project.dir.parentFile) else Variety.newSeed(project.dir.parentFile) } catch (_: Throwable) { System.nanoTime() }
+                    val opts = try { Variety.suggestions(Session.app, project.dir.parentFile, styleId, seed) } catch (_: Throwable) { JSONArray() }
+                    host.say("\uD83E\uDDED بسأله: نفس الفورمولا ولا حاجة جديدة؟")
+                    val r = host.exec("ask_direction", JSONObject().put("options", opts).put("topic", args.optString("topic")))
+                    r + "\n" + Variety.directionText(project.dir.parentFile)
                 }
                 "list_files" -> project.list()
                 "media_info" -> {
@@ -1364,8 +1423,14 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                 }
                 "review_video", "get_timeline", "set_canvas", "add_track", "update_clip", "delete_clip", "check_timeline", "render_video", "set_keyframes", "split_clip", "duplicate_clip", "set_font", "ripple_delete", "inspect_frames", "plan_scenes", "set_scene", "merge_scenes", "copy_keyframes", "clip_info", "freeze_frame", "delete_by_cap" -> {
                     if (name == "render_video") host.say("\uD83C\uDFAC render...")
-                    if (name == "inspect_frames") { host.say("\uD83D\uDC41 vision: looking at the frames..."); val r = host.exec(name, args); inspectCount++; if (!r.startsWith("error")) lastVerdictReject = r.contains("VERDICT: REJECT", true); host.say("\uD83D\uDC41 " + r.substringBefore("\nNOW:").take(500)); r }
-                    else host.exec(name, args) + (if (name == "review_video" || name == "check_timeline") Styles.lint(project.dir.parentFile, Session.tl.root) else "")
+                    if (name == "inspect_frames") { host.say("\uD83D\uDC41 vision: looking at the frames..."); val r = host.exec(name, args); inspectCount++; if (!r.startsWith("error")) { lastVerdictReject = r.contains("VERDICT: REJECT", true); if (lastVerdictReject) rejectStreak++ else rejectStreak = 0; Judge.visionFrom(r) }; host.say("\uD83D\uDC41 " + r.substringBefore("\nNOW:").take(500)); r }
+                    else {
+                        val r0 = host.exec(name, args)
+                        if (name == "render_video" && r0.startsWith("ok")) {
+                            try { Variety.record(Session.app, project.dir.parentFile, Session.tl.root, plan(), r0.take(80)); varRejects = 0 } catch (_: Throwable) {}
+                        }
+                        r0 + (if (name == "review_video" || name == "check_timeline") Styles.lint(project.dir.parentFile, Session.tl.root) else "")
+                    }
                 }
                 else -> "error: unknown tool $name"
             }
