@@ -333,7 +333,8 @@ object MediaSearch {
         for ((i, it) in items.withIndex()) {
             val line = "[${i + 1}] \"${it.title}\" by ${it.creator}, ${it.license}" + (if (it.w > 0) ", ${it.w}x${it.h}" else "") + (if (it.dur > 0) ", ${"%.1f".format(it.dur)}s" else "")
             if (Safety.unsafe(it.title)) { sb.append("[${i + 1}] REJECTED by the content filter (sensitive title), not downloaded. Choose another result.\n"); continue }
-            if ((kind == "image" || kind == "video") && src in listOf("wikimedia", "openverse", "loc", "archive", "nasa") && relevance(query, it.title) == 0.0) { sb.append("$line\n    REJECTED (title shares no word with '${query}', not downloaded)\n"); continue }
+            val opaqueTitle = it.title.matches(Regex("(?i)^(pexels video \\d+|pexels photo|unsplash photo|giphy clip|openverse (images?|audio))$"))
+            if ((kind == "image" || kind == "video") && !opaqueTitle && relevance(query, it.title) == 0.0) { sb.append("$line\n    REJECTED (title shares no word with '${query}', not downloaded)\n"); continue }
             val known = it.urls.firstNotNullOfOrNull { u -> if (u.isEmpty()) null else MediaLib.byUrl(u) }
             if (known != null && known.optString("id") in skipIds) continue
             if (known != null && saved < dl && kind in listOf("image", "video", "audio")) {
