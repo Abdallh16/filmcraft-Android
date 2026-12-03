@@ -15,6 +15,55 @@ object Styles {
                 val caption: String, val filter: String, val music: String, val fontAr: List<String>, val fontLat: List<String>,
                 val palettes: List<List<String>>, val skill: String)
 
+    /** One named look inside a style (4 documentary looks, 4 dark-psychology looks ...). A video uses exactly one. */
+    class Variant(val id: String, val label: String, val dir: String)
+
+    private val VARIANTS: Map<String, List<Variant>> = mapOf(
+        "documentary" to listOf(
+            Variant("archive", "Archive collage", "paper background (bg-notebook or bg-graph-paper), every photo inside a dc-polaroid frame with tape, dc-newspaper clippings, dc-map-pin for places, torn-paper transitions, sepia grade, typewriter captions"),
+            Variant("cinematic", "Cinematic", "full-bleed photos or footage with slow ken-burns 3-8%, thin lower-third caption, dc-film-strip accent at one edge, cinema-fade and slow-push, no paper texture, filter cinema"),
+            Variant("board", "Investigation board", "dark navy or cork background, dc-magnifier, dc-map-pin, dc-old-clock, red string arrows between pinned cards, typewriter titles, tight detail shots, one revelation per scene"),
+            Variant("timeline", "Timeline explainer", "sc-city-day or sc-desert backdrop plus a horizontal timeline strip, year counters, dc-old-clock, one era per scene, paper-slide transitions, map pins for places")),
+        "darkpsych" to listOf(
+            Variant("noir", "Noir", "sc-dark-room or sc-city-night, one ds-shadow-figure, ds-eye-watching at the edge, a single red accent, slow push-in, heavy vignette, 2-4 word lines"),
+            Variant("mindmaze", "Mind maze", "near-black background, ds-brain, ds-maze, ds-spiral and ds-keyhole-head in cold cyan, thin connecting lines between them, no red at all"),
+            Variant("puppet", "Puppet theatre", "sc-stage-dark, ds-puppet-strings hanging above a small figure, dr-masks and ds-smile-mask, red and gold, curtain edges, a spotlit circle"),
+            Variant("urban", "Urban paranoia", "sc-city-night, ds-crowd, ds-door, ds-chain, ds-melting-clock, cold blue with one warm window, hand-held drift, reflections")),
+        "drama" to listOf(
+            Variant("theatre", "Theatre", "sc-stage-dark, dr-spotlight-cone on the character, dr-curtain at the edges, dr-masks in the background, one warm light"),
+            Variant("rain", "Rain and city", "sc-city-night, dr-tear and dr-heart-broken, cold blue outside and one warm window, slow zoom toward the character"),
+            Variant("home", "Home drama", "sc-room, one figure sitting on st-bench or st-log, warm lamp colours, dr-tear only at the low point, quiet static frames")),
+        "stickman" to listOf(
+            Variant("sunny", "Sunny outdoor", "sc-meadow-day with stk-ground, st-cloud and st-sun, two figures, one prop each, bright and open"),
+            Variant("office", "Office", "sc-desk-office with stk-chair, stk-laptop, stk-boss and stk-phone, cool grey-blue, tight framing"),
+            Variant("night", "Night story", "sc-night-hill with st-moon and stars, stk-lonely or stk-think, calm blue, slow and quiet")),
+        "religious" to listOf(
+            Variant("night", "Night", "sc-mosque-night with rl-lantern and rl-crescent, gold on deep green, slow drift of the lantern"),
+            Variant("desert", "Desert", "sc-desert with rl-palm and rl-rehal-quran, warm brown and gold, wide calm frames"),
+            Variant("dawn", "Dawn", "bg-rel-dawn with rl-arch framing the text, rl-tasbih, cream and teal, soft light bloom")),
+        "flat2d" to listOf(
+            Variant("sky", "Sky and city", "bg-flat-sky with fl-hills, fl-city, fl-cloud and fl-sun, bright and open"),
+            Variant("workspace", "Workspace", "bg-flat-shapes with fl-desk, fl-laptop, fl-plant and fl-coffee, one character, warm neutral colours")),
+        "kinetic" to listOf(
+            Variant("slam", "Dark slam", "black background, yellow accent, one giant word per beat, hard cuts"),
+            Variant("light", "Light editorial", "white background, black type, one red word per scene, wide margins")),
+        "anime" to listOf(
+            Variant("action", "Action", "bg-anime-speed, an-speedlines, an-burst, shake and whip, saturated"),
+            Variant("emotional", "Emotional", "bg-anime-sky, an-petal and an-glow-orb, soft light, slow drift")),
+        "montage" to listOf(
+            Variant("fastcut", "Fast cut", "0.8-1.6 s cuts on the beat, mt_fast_title flashes, whip-pan-fast and zoom-punch"),
+            Variant("quote", "Quote film", "one strong photo held with letterbox, mt_quote_story, slow push, dust and grain"),
+            Variant("listicle", "Listicle", "mt_listicle_item with a number badge, one photo per item, clean cuts")),
+        "explainer" to listOf(
+            Variant("paper", "Paper and marker", "bg-graph-paper with hd-* marker shapes, hand-drawn arrows, one accent"),
+            Variant("chalk", "Chalkboard", "bg-chalkboard with white chalk strokes, dusty texture, warm lamp light")),
+        "whiteboard" to listOf(
+            Variant("clean", "Clean board", "bg-whiteboard, black marker only, one blue accent"),
+            Variant("grid", "Grid board", "bg-whiteboard-grid, blue and black marker, drawn boxes and arrows"))
+    )
+
+    fun variants(styleId: String): List<Variant> = VARIANTS[styleId.lowercase()] ?: emptyList()
+
     val ALL: List<Style> = listOf(
         Style("explainer", "شرح بالرسم اليدوي / PowerPoint", "PowerPoint / hand-drawn explainer",
             listOf("شرح", "explain", "tutorial", "كيف", "how", "تعليم", "lesson", "concept", "مفهوم", "فكرة", "steps", "خطوات", "business", "ملخص", "summary", "تعريف"),
@@ -107,6 +156,28 @@ object Styles {
             """STYLE: MONTAGE. Photo and footage driven edits. Pick the sub-type: (a) fast-cut montage: 0.8-1.6 s cuts on the beat with mt_fast_title flashes, whip-pan-fast and zoom-punch; (b) quote/story: mt_quote_story over one strong photo with letterbox bars; (c) listicle: mt_listicle_item with a number badge, title and photo per item (3-10 items); (d) before/after: mt_before_after_photo; (e) cinematic b-roll: mt_broll_caption with slow push-in, filter cinema, dust, low-key captions (cine-lowkey).
 - Sources: search_media / research_topic for real photos and clips (the library reuses what exists); every photo must match its line, never a random stock image. Open with mt_cold_open or a hook, close with mt_end_card.
 - Transitions: whip-pan-fast, dip-fast, zoom-punch, film-burn, match-fade; keep one family. Vary shot lengths; no two identical cuts in a row."""),
+        Style("documentary", "وثائقي / Documentary", "Documentary",
+            listOf("وثائقي", "documentary", "تاريخ", "history", "حرب", "war", "معركة", "news", "خبر", "تحقيق", "archive", "أرشيف", "سيرة", "biography", "حقيقة", "real story", "قضية", "اقتصاد", "economy"),
+            "doc_", listOf("bg-notebook", "bg-graph-paper", "bg-mt-grain", "sc-city-day", "sc-desert"), listOf("cinema-fade", "slow-push", "paper-slide-left", "curtain-open", "match-fade"), "cine-lowkey", "doc-grit",
+            "solemn cinematic strings or low drums, 65-85 bpm, never happy pop, no vocals over narration",
+            listOf("Amiri", "Cairo", "Tajawal"), listOf("Playfair Display", "Oswald", "Montserrat"),
+            listOf(listOf("#12100E", "#1C1917", "#F5F5F4", "#D97706"), listOf("#0F172A", "#1E293B", "#F8FAFC", "#38BDF8"), listOf("#1A1512", "#2A211B", "#FEF3C7", "#B45309")),
+            """STYLE: DOCUMENTARY. Real evidence first, never a slideshow.
+- Call use_skill documentary, then research_topic, then propose_media and wait for approval. Build ONLY from approved photos plus kit elements for maps, dates and numbers.
+- Every photo scene must show the subject named in that scene's idea; if no approved photo fits, use a map, a timeline bar, a big date or a kit illustration instead of an unrelated photo.
+- Per scene: archive photo framed like paper (fit contain, soft shadow, 2-4 degree rotation), a date or place label, a one-line caption, slow push-in 3-6 percent. Alternate photo scenes with a fact card, a map scene and a quote card.
+- Facts only from the research pack: years, names and places exactly. Cite sources in the last card. Never nude or violent images; for war use maps, documents, objects and wide shots."""),
+        Style("drama", "دراما / Drama", "Drama",
+            listOf("دراما", "drama", "مؤثر", "emotional", "حزن", "sad", "فقدان", "loss", "حب", "love", "عتاب", "فراق", "قصة مؤثرة", "قصة", "story", "tear", "heartbreak"),
+            "dr_", listOf("sc-stage-dark", "sc-city-night", "sc-room"), listOf("curtain-open", "spotlight-reveal", "lantern-glow", "heartbeat-pop"), "cine-lowkey", "cinema",
+            "emotional piano and soft strings, 60-80 bpm, quiet until the turn then one swell, no drums under dialogue",
+            listOf("Amiri", "Cairo", "El Messiri"), listOf("Playfair Display", "Montserrat"),
+            listOf(listOf("#0B0F14", "#1B2430", "#F1F5F9", "#E0A94A"), listOf("#0F0A0A", "#2A1212", "#F5F5F4", "#DC2626"), listOf("#101418", "#1F2937", "#E5E7EB", "#F59E0B")),
+            """STYLE: DRAMA. One feeling per scene, and the frame carries it.
+- Recipes: dr_scene_theatre, dr_scene_rain, dr_scene_home, dr_scene_lonely (use these first; they build the whole composition), plus dr-spotlight-cone, dr-curtain, dr-masks, dr-tear, dr-heart-broken as accents.
+- The character is small in a big empty frame so the scene feels lonely or tense. One cold colour for pain, one warm for hope, never more than three colours.
+- Dynamics: slow zoom toward the character, the spotlight appears on the key line, the background darkens at the low point and warms at the resolution. Hold a still frame 1-2 s of silence after the key line.
+- Structure: calm normal life, the break, the struggle (3 beats getting darker), the turning point, the resolution. Short lines, text only on key lines."""),
     )
 
     fun byId(id: String): Style? = ALL.firstOrNull { it.id == id.lowercase() || it.en.lowercase().startsWith(id.lowercase()) }
@@ -134,19 +205,25 @@ object Styles {
             note.append("auto-picked '${st.id}' from the topic (runners-up: ${ranked.drop(1).filter { it.second > 0 }.take(2).joinToString { it.first.id }.ifEmpty { "none" }}). ")
         }
         if (hist.isNotEmpty() && hist.last() == st.id) note.append("NOTE: the previous video also used '${st.id}'. Use a DIFFERENT palette, background, icons and recipe order from last time so it does not look like a copy. ")
+        val vs = variants(st.id)
+        val usedV = try { Variety.history(ctx, dir).filter { it.optString("style") == st.id }.take(2).map { it.optString("variant") } } catch (_: Throwable) { emptyList() }
+        val vpool = vs.filter { it.id !in usedV }.ifEmpty { vs }
+        val v = if (vpool.isEmpty()) null else vpool[Math.floorMod((seed / 19).toInt(), vpool.size)]
+        if (v != null) note.append("LOOK VARIANT for this video: '${v.id}' (${v.label}); the other looks are ${vs.filter { it.id != v.id }.joinToString { it.id }}. Use ONLY this one. ")
         val pi = Math.floorMod(seed.toInt() + hist.count { it == st.id }, st.palettes.size)
         val pal = st.palettes[pi]
         val bg = st.bgs[Math.floorMod((seed / 7).toInt() + hist.size, st.bgs.size)]
         val font = (if (topic.any { it in '\u0600'..'\u06FF' }) st.fontAr else st.fontLat).let { it[Math.floorMod((seed / 3).toInt(), it.size)] }
-        val o = JSONObject().put("id", st.id).put("palette", JSONArray(pal)).put("bg", bg).put("font", font).put("topic", topic.take(200)).put("t", System.currentTimeMillis())
+        val o = JSONObject().put("id", st.id).put("palette", JSONArray(pal)).put("bg", bg).put("font", font).put("variant", v?.id ?: "").put("topic", topic.take(200)).put("t", System.currentTimeMillis())
         try { File(dir, "video_style.json").writeText(o.toString()) } catch (_: Throwable) {}
         val nh = (hist + st.id).takeLast(6)
         prefs(ctx).edit().putString("style_hist", nh.joinToString(",")).apply()
-        return Pair(st, kitText(st, pal, bg, font, note.toString()))
+        return Pair(st, kitText(st, pal, bg, font, note.toString(), v))
     }
 
-    private fun kitText(st: Style, pal: List<String>, bg: String, font: String, note: String): String =
-        "STYLE KIT '${st.id}' (${st.en}). $note\nPALETTE: background ${pal[0]} -> ${pal[1]}, main ${pal[2]}, accent ${pal[3]}. Pass these as the recipe params bg, bg2, c1, c2 (and bgel = $bg) so every scene matches. Font: $font (set_font once). Backgrounds: ${st.bgs.joinToString()}. Transitions: ${st.trans.joinToString()}. Caption style: ${st.caption}. Look (filter on photos): ${st.filter}. Music mood: ${st.music}.\nRecipes: " +
+    private fun kitText(st: Style, pal: List<String>, bg: String, font: String, note: String, v: Variant? = null): String =
+        "STYLE KIT '${st.id}' (${st.en}). $note\n" + (if (v == null) "" else "LOOK VARIANT '${v.id}' (${v.label}), use this one for the whole video: ${v.dir}\n") +
+        "PALETTE: background ${pal[0]} -> ${pal[1]}, main ${pal[2]}, accent ${pal[3]}. Pass these as the recipe params bg, bg2, c1, c2 (and bgel = $bg) so every scene matches. Font: $font (set_font once). Backgrounds: ${st.bgs.joinToString()}. Transitions: ${st.trans.joinToString()}. Caption style: ${st.caption}. Look (filter on photos): ${st.filter}. Music mood: ${st.music}.\nRecipes: " +
             st.prefix + "* (list_registry shows the exact names).\n" + st.skill
 
     /** Kit text injected into the prompt every turn once a style has been chosen for this project. */
@@ -155,7 +232,8 @@ object Styles {
         if (!f.exists()) "" else {
             val j = JSONObject(f.readText()); val st = byId(j.optString("id")) ?: return ""
             val pal = j.getJSONArray("palette").let { a -> (0 until a.length()).map { a.getString(it) } }
-            "\n\nCHOSEN VIDEO STYLE (stay inside it, one style per video):\n" + kitText(st, pal, j.optString("bg"), j.optString("font"), "")
+            val vv = variants(st.id).firstOrNull { it.id == j.optString("variant") }
+            "\n\nCHOSEN VIDEO STYLE (stay inside it, one style per video):\n" + kitText(st, pal, j.optString("bg"), j.optString("font"), "", vv)
         }
     } catch (_: Throwable) { "" } }
 
