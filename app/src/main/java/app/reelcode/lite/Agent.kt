@@ -1059,6 +1059,14 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     val varBad = try { Variety.checkPlan(Session.app, project.dir.parentFile, styleId, args) } catch (_: Throwable) { "" }
                     if (varBad.isNotEmpty() && !alt) return varBad
                     val ps = Judge.planScore(args)
+                    if (!alt) {
+                        val dirKey = try { Variety.direction(project.dir.parentFile)?.optString("key") ?: "" } catch (_: Throwable) { "" }
+                        val likedBest = try { Variety.history(Session.app, project.dir.parentFile).filter { it.optInt("rating", 0) >= 4 }.map { it.optJSONObject("score")?.optDouble("total", 0.0) ?: 0.0 }.maxOrNull() ?: 0.0 } catch (_: Throwable) { 0.0 }
+                        if (dirKey == "new" && likedBest > 0.0 && ps < likedBest - 0.5 && sc.length() >= 5) {
+                            planAltFile.writeText(args.toString())
+                            return "ok: candidate A is saved, but it scores ${"%.1f".format(ps)}/10 while the formula he liked scored ${"%.1f".format(likedBest)}/10. NEW must never mean WORSE. Write a SECOND storyboard that stays different (different variant, structure, words) but reaches that level: equally rich scenes, motion and pacing. Call save_plan again with alt=true."
+                        }
+                    }
                     if (alt && planAltFile.exists()) {
                         val a0 = try { JSONObject(planAltFile.readText()) } catch (_: Throwable) { null }
                         planAltFile.delete()
