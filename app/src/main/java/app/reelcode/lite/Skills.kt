@@ -19,6 +19,16 @@ object Skills {
 - Motion: every element enters with an anim (pop, slide-up, fade, typewriter, reveal-up), scenes connect with trans (wipe, slide, circle, zoom). Stagger elements by 0.2-0.4 s using start. Use keyframes for a diagram arrow moving or a number counting up (several text clips).
 - Structure: hook (question or bold claim) > problem > 3-5 explanation scenes > example > takeaway > call to action. Add a lower third when a new term appears.
 - Sound: a music bed (search_media audio) with fadeIn 1, fadeOut 2, duck 0.25 and volume 0.4; short whoosh or pop sound effects on transitions are optional."""),
+        Triple("b_editing", "Montage craft (how an editor composes)",
+            """EDIT LIKE A PROFESSIONAL (montage principles, learned from real editing practice):
+- LESS IS MORE. A scene is one idea, not a checklist of elements. If an element does not carry the idea, delete it. Empty space (negative space) is a tool: it gives the eye rest and makes the one thing that matters feel important. Never fill the canvas just because there is room.
+- One focal point per shot. Decide what the viewer must look at (a word, a face, one icon) and make everything else quieter: smaller, dimmer, off to the side or not there at all.
+- Composition: rule of thirds for key text and objects; keep margins; let titles breathe with space around them; align elements on an invisible grid, never random x/y.
+- Pacing is rhythm, not speed: alternate busy shots with calm ones; hold an important statement a beat longer; cut on a beat of the music or the end of a phrase. Pattern, then break the pattern once for emphasis.
+- Motion serves attention: one animated element per scene is usually enough; entrances staggered, exits simple. Constant movement everywhere reads as noise.
+- Consistency beats variety inside one video: same palette, same title position, same caption style; variety belongs BETWEEN videos, not between scenes of one video.
+- A caption or title should feel placed by a designer: exact position, deliberate size hierarchy, contrast checked. If a scene looks crowded, remove before you shrink.
+- Restraint with effects: pick at most 2 transitions and 2 animations per video and reuse them."""),
         Triple("b_reel", "Social reel pacing",
             """SOCIAL REEL (TikTok / Reels / Shorts, 9:16):
 - 15-40 s total. First 2 seconds must hook: bold text or a striking visual. No slow intros, no logos at the start.
