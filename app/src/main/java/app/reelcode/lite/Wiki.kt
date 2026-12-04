@@ -75,7 +75,7 @@ object Wiki {
                 mv("LicenseShortName").ifEmpty { "see page" } + (if (mv("AttributionRequired") == "true") " (attribution required)" else ""), ii.optString("descriptionurl"), ext, w, h))
         }
         if (items.isEmpty()) return "no usable photos in article '$t' ($l). Try search_media(type image, source wikimedia, query:<specific subject in English>) or tell the user none were found."
-        return MediaSearch.report(project, "image", "wikipedia:$t", items.take(count), dl, emptyList(), t)
+        return MediaSearch.report(project, Session.prefs, "image", "wikipedia:$t", items.take(count), dl, emptyList(), t)
     }
 
     /** Code-driven research pack: article facts + real photos + maps from several open sources. */
