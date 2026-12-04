@@ -661,7 +661,7 @@ object Media {
 
 private val CLIP_KEYS = listOf("src", "text", "start", "dur", "in", "srcDur", "hasAudio", "srcW", "srcH", "x", "y", "w", "h", "scale",
     "fit", "anim", "color", "bg", "size", "weight", "volume", "kind", "speed", "rot", "opacity",
-    "kbz0", "kbz1", "kbx0", "kbx1", "kby0", "kby1", "trans", "transDur", "bright", "contrast", "sat",
+    "tin", "tout", "kb", "kbe", "transEase", "transOut", "transOutDur", "kbz0", "kbz1", "kbx0", "kbx1", "kby0", "kby1", "trans", "transDur", "bright", "contrast", "sat",
     "align", "stroke", "strokeColor", "kf", "filter", "role", "fadeIn", "fadeOut", "duck", "layer", "shape", "radius", "color2", "angle", "typing", "wordAnim", "font", "name", "hidden", "locked", "blend", "keyColor", "keySim", "mask", "maskSoft", "maskR", "maskInv", "cropL", "cropT", "cropR", "cropB", "blur", "counter", "hl", "hlColor", "emphColor", "glow", "upper", "noShadow", "frames", "fps", "pattern", "loop", "reverse", "cap", "capSet", "keyColor")
 
 /** Pure size math: aspect "W:H" (or explicit width/height) + resolution = short side. Multiples of 16, short side 240..1080. */
