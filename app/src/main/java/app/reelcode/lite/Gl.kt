@@ -557,8 +557,9 @@ class Compositor(private val projectDir: File) {
         var ty = 0.0
         var op = 1.0
         val a = c.optString("anim", "none")
-        val fadeIn = clamp(u / 0.4, 0.0, 1.0)
-        val fadeOut = clamp((l.dur - u) / 0.4, 0.0, 1.0)
+        val fdIn = Math.max(0.0, num(c, "tin", 0.4)); val fdOut = Math.max(0.0, num(c, "tout", 0.4))
+        val fadeIn = if (fdIn <= 0.0) 1.0 else clamp(u / fdIn, 0.0, 1.0)
+        val fadeOut = if (fdOut <= 0.0) 1.0 else clamp((l.dur - u) / fdOut, 0.0, 1.0)
         var maskT = 0f; var maskP = 1f
         var animRot = 0.0
         var trBlur = 0.0
@@ -588,7 +589,7 @@ class Compositor(private val projectDir: File) {
         val tr = c.optString("trans", "none")
         if (tr != "none") {
             val td = Math.max(0.1, num(c, "transDur", 0.5))
-            val p = outCubic(clamp(u / td, 0.0, 1.0))
+            val p = if (c.has("transEase")) ease(c.optString("transEase"), clamp(u / td, 0.0, 1.0)) else outCubic(clamp(u / td, 0.0, 1.0))
             when (tr) {
                 "fade" -> op *= p
                 "slide-left" -> tx += (1 - p) * W
@@ -622,12 +623,51 @@ class Compositor(private val projectDir: File) {
                 }
             }
         }
-        // ken burns (images mostly): zoom and pan from start to end over the clip
-        val kbz0 = num(c, "kbz0", 1.0); val kbz1 = num(c, "kbz1", kbz0)
-        val kp = if (l.dur > 0) u / l.dur else 0.0
-        if (kbz0 != 1.0 || kbz1 != 1.0) sc *= kbz0 + (kbz1 - kbz0) * kp
-        tx += (num(c, "kbx0", 0.0) + (num(c, "kbx1", num(c, "kbx0", 0.0)) - num(c, "kbx0", 0.0)) * kp) * W
-        ty += (num(c, "kby0", 0.0) + (num(c, "kby1", num(c, "kby0", 0.0)) - num(c, "kby0", 0.0)) * kp) * H
+        // outgoing transition (transOut): the clip leaves with the same family, so cuts overlap like a real dissolve/push
+        val trO = c.optString("transOut", "none")
+        if (trO != "none") {
+            val tdo = Math.max(0.1, num(c, "transOutDur", 0.4))
+            val uo = l.dur - u
+            if (uo < tdo) {
+                val po = ease(c.optString("transEase", "inout"), clamp(uo / tdo, 0.0, 1.0))
+                when (trO) {
+                    "fade" -> op *= po
+                    "slide-left" -> tx -= (1 - po) * W
+                    "slide-right" -> tx += (1 - po) * W
+                    "slide-up" -> ty -= (1 - po) * H
+                    "slide-down" -> ty += (1 - po) * H
+                    "zoom-in" -> { sc *= 1 + 0.4 * (1 - po); op *= po }
+                    "zoom-out" -> { sc *= 0.6 + 0.4 * po; op *= po }
+                    "blur-out" -> { trBlur = Math.max(trBlur, (1 - po) * 0.12); op *= po }
+                }
+            }
+        }
+        // ken burns presets (kb): named camera moves with easing, applied at render level
+        var kbz0p = num(c, "kbz0", 1.0); var kbz1p = num(c, "kbz1", kbz0p)
+        var kbx0p = num(c, "kbx0", 0.0); var kbx1p = num(c, "kbx1", kbx0p); var kby0p = num(c, "kby0", 0.0); var kby1p = num(c, "kby1", kby0p)
+        var kbPre = c.optString("kb", "")
+        val isImg = c.optString("kind") == "image" || c.optString("track") == "image"
+        if (kbPre.isEmpty() && isImg && !c.has("kf") && c.optString("anim", "none") == "none" && kbz0p == 1.0 && kbz1p == 1.0 && kbx0p == 0.0 && kbx1p == 0.0 && kby0p == 0.0 && kby1p == 0.0 && num(c, "w", 1.0) >= 0.9 && l.dur > 1.2) {
+            val names = arrayOf("push-in", "pan-right", "pull-out", "drift-up", "pan-left", "push-diag")
+            kbPre = names[Math.abs(c.optString("id", c.optString("src")).hashCode()) % names.size]
+        }
+        if (kbPre.isNotEmpty() && kbPre != "none" && kbz0p == 1.0 && kbz1p == 1.0 && kbx0p == 0.0 && kbx1p == 0.0 && kby0p == 0.0 && kby1p == 0.0) {
+            when (kbPre) {
+                "push-in" -> { kbz0p = 1.0; kbz1p = 1.12 }
+                "pull-out" -> { kbz0p = 1.14; kbz1p = 1.0 }
+                "pan-left" -> { kbz0p = 1.1; kbz1p = 1.1; kbx0p = 0.03; kbx1p = -0.03 }
+                "pan-right" -> { kbz0p = 1.1; kbz1p = 1.1; kbx0p = -0.03; kbx1p = 0.03 }
+                "drift-up" -> { kbz0p = 1.08; kbz1p = 1.12; kby0p = 0.02; kby1p = -0.02 }
+                "drift-down" -> { kbz0p = 1.08; kbz1p = 1.12; kby0p = -0.02; kby1p = 0.02 }
+                "push-diag" -> { kbz0p = 1.0; kbz1p = 1.14; kbx0p = 0.0; kbx1p = -0.02; kby0p = 0.0; kby1p = -0.015 }
+            }
+        }
+        // ken burns (images mostly): zoom and pan from start to end over the clip, eased
+        val kp0 = if (l.dur > 0) u / l.dur else 0.0
+        val kp = if (kbPre.isNotEmpty() || c.has("kbe")) ease(c.optString("kbe", "inout"), clamp(kp0, 0.0, 1.0)) else kp0
+        if (kbz0p != 1.0 || kbz1p != 1.0) sc *= kbz0p + (kbz1p - kbz0p) * kp
+        tx += (kbx0p + (kbx1p - kbx0p) * kp) * W
+        ty += (kby0p + (kby1p - kby0p) * kp) * H
         var rot = num(c, "rot", 0.0) + animRot
         op *= num(c, "opacity", 1.0)
         // user keyframes override the static values
