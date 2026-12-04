@@ -261,6 +261,7 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
     private var lastVerdictReject = false
     private var rejectStreak = 0
     private var varRejects = 0
+    private var paceRejects = 0
     private val planAltFile = File(project.dir.parentFile, "plan_alt.json")
 
     // ------------------------------------------------------------- topic anchor gate (enforced in code, not by prompt)
@@ -308,6 +309,7 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
     private val EXTRA = """
 
 DIRECTION FIRST: once the app has earlier renders, call ask_direction BEFORE save_plan. It shows the user the formula he rated high and a fresh direction, and saves his pick; planning before asking is refused. If he picked a formula he liked, keep that look and make it better; if he picked new, change the elements, transitions, camera and music.
+PACE FIRST, THEN ELEMENTS: an edit is rhythm, not decoration. Before render_video call check_pace and fix what it reports: shots inside the target length for the video's duration, never three shots of the same length in a row, cuts landing on the end of a spoken phrase when a transcript exists, and on the music beat when you set bpm on the music clip. When you add music, set its bpm (add_clip role music bpm 120) so the app can measure the cuts against the beat. Moving a cut is always a better fix than adding an element.
 VARIETY: every video must differ from the last ones. The app keeps a database of every render (elements, transitions, zoom, music, variant, score, his rating) and the variety brief below is binding. Never rebuild a previous video; the judge rejects repeats and the render is blocked.
 
 LIBRARY FIRST: assemble from the library instead of drawing. Call list_registry once per video. Use add_recipe for whole scenes (title_card, quote_card, verse_frame, big_stat, three_points_stack / three_points_row, icon_focus, list_reveal, slide_bullets, kinetic_words, timeline_steps, before_after, question_hook, thought_idea, photo_caption, section_header, lower_name, outro_cta), add_element for icons, shapes, ornaments, dividers, frames and the bg-* patterns (for bg-* elements color = pattern colour and color2 = base colour; they sit at the back), add_sound for sfx (whoosh, pop, ding, impact, riser, sparkle, page-flip, click, chime). Hand-write SVG (add_svg) only when nothing in the library fits, and keep it simple. Your creativity goes into choosing, combining, timing and colour, not into raw drawing, which often comes out broken.
@@ -620,6 +622,8 @@ QUALITY GATES: check_timeline must show no BLOCKING issue before render_video. A
         a.put(fn("ask_direction", "Ask the user BEFORE planning which direction this video should take, using the ratings database. Shows him 2-3 options (a formula he already rated high, something new, or let you decide) and saves his pick. Required before save_plan once at least one earlier render is in the database.",
             JSONObject().put("topic", s("the video topic in one line")), emptyList()))
         a.put(fn("check_variety", "How different is this video from the earlier renders? Returns the variety verdict (ok or REJECTED with what repeats) plus the current score out of 10 on richness, variety, relevance, motion and captions. Call it after choosing the style and again before render_video.", JSONObject(), emptyList()))
+
+        a.put(fn("check_pace", "Measure the CUT RHYTHM of the timeline like an editor: average shot length against the target band for this video length, metronome runs (three shots of the same length), repeated transition families, how many cuts land on the end of a spoken phrase and on the music beat. Returns the numbers plus the exact cut to move. Call it before render_video; a flat rhythm blocks the render.", JSONObject(), emptyList()))
         a.put(fn("render_video", "Export the timeline to an MP4 saved in the gallery (Movies/ReelCode). Only when the user asks to export.", JSONObject().put("name", s("file name without extension")), listOf("name")))
         return a
     }
@@ -654,7 +658,7 @@ RULES
 - Free media: search_media. Respect licences: when a result says attribution required, mention the credit in your final reply (credits are saved in assets/credits.txt). Do not export unless asked (render_video).
 
 EFFECTS REFERENCE (fields for add_clip/update_clip)
-anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, reveal-up, bounce, shake, pulse, float, spin-in, paper-slide, paper-slide-right, paper-drop, stamp, paper-reveal, wiggle (documentary paper motion: enters then keeps a tiny wiggle). trans (entrance transition): fade, slide-left/right/up/down, zoom-in, zoom-out, wipe-right/left/down/up, circle; transDur. filter: bw, warm, cool, vivid, fade, cinema, sepia; bright -1..1, contrast 0..2, sat 0..2. rot, opacity, layer. Video: speed 0.25-4, in, volume 0-2. Image motion: kb preset (push-in, pull-out, pan-left, pan-right, drift-up, drift-down, push-diag) with kbe easing, or kbz0, kbz1, kbx0, kbx1, kby0, kby1. Transition easing transEase (out|linear|inout|back); exit transition transOut (fade, slide-*, zoom-in/out, blur-out) + transOutDur. Text timing tin/tout (seconds to fade in and out, 0 = instant). Text: size, color, bg, stroke, strokeColor, align, weight, w. Audio: role music|voice|sfx, volume, fadeIn, fadeOut, duck (music level under speech). Keyframes: set_keyframes(prop x|y|scale|rot|opacity|volume|blur|bright|contrast|sat|cropL|cropR|cropT|cropB|speed). Export mixes all audio clips and video soundtracks."""
+anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, reveal-up, bounce, shake, pulse, float, spin-in, paper-slide, paper-slide-right, paper-drop, stamp, paper-reveal, wiggle (documentary paper motion: enters then keeps a tiny wiggle). trans (entrance transition): fade, slide-left/right/up/down, zoom-in, zoom-out, wipe-right/left/down/up, circle; transDur. filter: bw, warm, cool, vivid, fade, cinema, sepia; bright -1..1, contrast 0..2, sat 0..2. rot, opacity, layer. Video: speed 0.25-4, in, volume 0-2. Image motion: kb preset (push-in, pull-out, pan-left, pan-right, drift-up, drift-down, push-diag) with kbe easing, or kbz0, kbz1, kbx0, kbx1, kby0, kby1. Transition easing transEase (out|linear|inout|back); exit transition transOut (fade, slide-*, zoom-in/out, blur-out) + transOutDur. Text timing tin/tout (seconds to fade in and out, 0 = instant). Text: size, color, bg, stroke, strokeColor, align, weight, w. Audio: role music|voice|sfx, volume, fadeIn, fadeOut, duck (music level under speech), bpm (the track's tempo, so the pace check can align cuts to the beat). Keyframes: set_keyframes(prop x|y|scale|rot|opacity|volume|blur|bright|contrast|sat|cropL|cropR|cropT|cropB|speed). Export mixes all audio clips and video soundtracks."""
 
     private fun compact(json: String): String {
         return try {
@@ -1045,6 +1049,10 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
             val vb = try { Variety.check(Session.app, project.dir.parentFile, Styles.currentId(project.dir.parentFile), Variety.composition(Session.tl.root, plan())) } catch (_: Throwable) { "" }
             if (vb.isNotEmpty()) { varRejects++; if (varRejects <= 2) return "error: " + vb }
         }
+        if (name == "render_video") {
+            val pb = try { Pace.blocking(project.dir.parentFile, Session.tl.root) } catch (_: Throwable) { "" }
+            if (pb.isNotEmpty()) { paceRejects++; if (paceRejects <= 2) return "error: " + pb }
+        }
         if ((name == "render_video" || name == "merge_scenes")) { val chk = try { host.exec("check_timeline", JSONObject()) } catch (_: Throwable) { "" }; if (chk.contains("BLOCKING")) return "error: blocked until fixed:\n" + chk.take(1800) 
             if (name == "render_video") { val pl = plan(); val scs = pl?.optJSONArray("scenes"); if (scs != null) { val rej = ArrayList<String>(); for (i in 0 until scs.length()) { val w = sceneWindow(pl, scs.getJSONObject(i).optInt("n", i + 1)) ?: continue; val r = try { host.exec("scene_check", JSONObject().put("start", w.first).put("end", w.second)) } catch (_: Throwable) { "ok" }; if (r.startsWith("REJECTED")) rej.add("scene ${scs.getJSONObject(i).optInt("n", i + 1)}: " + r.substringAfter("\n")) }; if (rej.isNotEmpty()) return "error: render blocked, these scenes are too weak (sparse, floating or empty):\n" + rej.joinToString("\n").take(1800) } } }
         return try {
@@ -1119,6 +1127,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     val left = pendingScenes()
                     if (left.isEmpty()) "ok: all scenes done. Now run check_timeline and fix its review list." else "ok: scene $nn updated. Still to build: ${left.joinToString(",")}"
                 }
+                "check_pace" -> try { Pace.report(project.dir.parentFile, Session.tl.root) } catch (e: Throwable) { "error: " + e.message }
                 "check_variety" -> {
                     val styleId = Styles.currentId(project.dir.parentFile)
                     val comp = try { Variety.composition(Session.tl.root, plan()) } catch (_: Throwable) { JSONObject() }
@@ -1486,7 +1495,7 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     else {
                         val r0 = host.exec(name, args)
                         // render recording lives in the export success path itself (MainActivity.startExport), so manual exports count too
-                        if (name == "render_video" && r0.startsWith("ok")) varRejects = 0
+                        if (name == "render_video" && r0.startsWith("ok")) { varRejects = 0; paceRejects = 0 }
                         r0 + (if (name == "review_video" || name == "check_timeline") Styles.lint(project.dir.parentFile, Session.tl.root) else "")
                     }
                 }
