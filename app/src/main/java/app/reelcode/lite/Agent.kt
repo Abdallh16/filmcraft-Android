@@ -624,6 +624,8 @@ QUALITY GATES: check_timeline must show no BLOCKING issue before render_video. A
         a.put(fn("check_variety", "How different is this video from the earlier renders? Returns the variety verdict (ok or REJECTED with what repeats) plus the current score out of 10 on richness, variety, relevance, motion and captions. Call it after choosing the style and again before render_video.", JSONObject(), emptyList()))
 
         a.put(fn("check_pace", "Measure the CUT RHYTHM of the timeline like an editor: average shot length against the target band for this video length, metronome runs (three shots of the same length), repeated transition families, how many cuts land on the end of a spoken phrase and on the music beat. Returns the numbers plus the exact cut to move. Call it before render_video; a flat rhythm blocks the render.", JSONObject(), emptyList()))
+
+        a.put(fn("auto_pace", "RETIME the video in code onto a varied rhythm curve. Keeps the total length and the shot order, redistributes the shot durations (no metronome), snaps the cut points to the end of a spoken phrase and to the music beat when they are known, and moves every text/graphic clip with its shot. Audio is never moved. Call it when check_pace says the rhythm is flat, or before render_video on any multi-shot video; then review the result and render.", JSONObject().put("seed", n("optional seed; omit for a fresh one")), emptyList()))
         a.put(fn("render_video", "Export the timeline to an MP4 saved in the gallery (Movies/ReelCode). Only when the user asks to export.", JSONObject().put("name", s("file name without extension")), listOf("name")))
         return a
     }
@@ -1126,6 +1128,18 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                     planFile.writeText(p.toString()); if (args.optString("status", "done") == "done") inspectAtDone = inspectCount
                     val left = pendingScenes()
                     if (left.isEmpty()) "ok: all scenes done. Now run check_timeline and fix its review list." else "ok: scene $nn updated. Still to build: ${left.joinToString(",")}"
+                }
+                "auto_pace" -> {
+                    val seed = if (args.has("seed")) args.optLong("seed", 0L) else System.nanoTime()
+                    val (mv, sum) = try { Pace.retime(project.dir.parentFile, Session.tl.root, seed) } catch (e: Throwable) { Pair(ArrayList<Pace.Move>(), "error: " + e.message) }
+                    if (mv.isEmpty()) sum else {
+                        var done = 0
+                        for (m in mv) {
+                            val r = runTool("update_clip", JSONObject().put("id", m.id).put("start", Math.round(m.start * 1000) / 1000.0).put("dur", Math.round(m.dur * 1000) / 1000.0))
+                            if (!r.startsWith("error")) done++
+                        }
+                        sum + "\n" + done + "/" + mv.size + " clips updated.\n" + try { Pace.report(project.dir.parentFile, Session.tl.root) } catch (_: Throwable) { "" }
+                    }
                 }
                 "check_pace" -> try { Pace.report(project.dir.parentFile, Session.tl.root) } catch (e: Throwable) { "error: " + e.message }
                 "check_variety" -> {
