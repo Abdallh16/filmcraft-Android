@@ -283,8 +283,18 @@ class Agent(private val prefs: Prefs, private val project: Project, var host: Ho
         return out
     }
     /** True when an image/video query shares NO word with the video's topic. Returns false when there is nothing to judge against. */
+    /** Vocabulary from the plan's own scene queries/ideas: the strict field a search must stay inside once a plan exists. */
+    private fun sceneVocab(): Set<String> {
+        val out = HashSet<String>()
+        val p = plan() ?: return out
+        fun add(s: String?) { if (s.isNullOrEmpty()) return; for (w in s.lowercase().split(Regex("[^a-z0-9]+"))) if (w.length > 2 && w !in ANCHOR_STOP) out.add(w) }
+        add(p.optString("title")); add(p.optString("hook"))
+        val scs = p.optJSONArray("scenes")
+        if (scs != null) for (i in 0 until scs.length()) { val o = scs.optJSONObject(i) ?: continue; add(o.optString("idea")); add(o.optString("query")) }
+        return out
+    }
     private fun offTopic(query: String): Boolean {
-        val a = topicAnchors(); if (a.isEmpty()) return false
+        val strict = sceneVocab(); val a = if (strict.isNotEmpty()) strict else topicAnchors(); if (a.isEmpty()) return false
         val qw = query.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length > 2 && it !in ANCHOR_STOP }
         if (qw.isEmpty()) return false
         return qw.none { w -> w in a || a.any { x -> x.length > 3 && w.length > 3 && (x.startsWith(w) || w.startsWith(x)) } }
@@ -1050,6 +1060,12 @@ anim: none, fade, zoom, slide-up, slide-left, pop, typewriter, typewriter-rtl, r
                         if (asset !in listOf("photo", "footage", "kit", "diagram", "drawn", "text")) bad.add("scene $nn0: asset must be photo, footage, kit, diagram, drawn or text")
                         else if (asset in listOf("photo", "footage", "kit") && o.optString("query").isBlank()) bad.add("scene $nn0: query missing (2-5 English words)")
                     }
+                    val tWords = HashSet<String>()
+                    run { fun add(s: String?) { if (s.isNullOrEmpty()) return; for (w in s.lowercase().split(Regex("[^a-z0-9]+"))) if (w.length > 2 && w !in ANCHOR_STOP) tWords.add(w) }; add(args.optString("title")); add(args.optString("hook")); add(args.optString("style")) }
+                    if (tWords.isNotEmpty()) for (i in 0 until sc.length()) { val o = sc.optJSONObject(i) ?: continue; val q = o.optString("query"); if (q.isBlank()) continue
+                        val qw = q.lowercase().split(Regex("[^a-z0-9]+")).filter { it.length > 2 && it !in ANCHOR_STOP }
+                        if (qw.isNotEmpty() && qw.none { w -> w in tWords || tWords.any { x -> x.length > 3 && w.length > 3 && (x.startsWith(w) || w.startsWith(x)) } } && bad.none { it.startsWith("scene ${o.optInt("n", i + 1)}: query") })
+                            bad.add("scene ${o.optInt("n", i + 1)}: query '$q' is outside this video's subject (" + tWords.take(8).joinToString(", ") + ") - search words must name what THIS video is about") }
                     if (bad.isNotEmpty()) return "error: the plan needs a SCENE CONTRACT. Fix and call save_plan again: " + bad.take(8).joinToString("; ") + ". Each scene = one visual idea, the kind of asset it uses, and the exact search words. A graphic is never a random photo."
                     for (i in 0 until sc.length()) { val o = sc.optJSONObject(i) ?: continue; if (!o.has("n")) o.put("n", i + 1); if (!o.has("status")) o.put("status", "todo"); total += o.optDouble("dur", 0.0) }
                     val alt = args.optBoolean("alt", false)
