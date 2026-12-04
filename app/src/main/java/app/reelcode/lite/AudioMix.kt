@@ -208,6 +208,7 @@ object AudioMix {
             val oL = IntArray(block); val oR = IntArray(block)
             val rb = ByteArray(block * 4)
             var env = 0.0
+            var prevMg = 1.0
             var pos = 0L
             var lastPct = -1
             while (pos < total) {
@@ -236,8 +237,8 @@ object AudioMix {
                         val fi = rel + from + k
                         if (kvc && (k == 0 || fi % 441L == 0L)) kvG = (kfValue(s.clip!!, "volume", fi.toDouble() / SR) ?: s.vol).coerceIn(0.0, 2.0)
                         var g = if (kvc) kvG else s.vol
-                        if (s.fadeIn > 0) g *= Math.min(1.0, fi / (s.fadeIn * SR))
-                        if (s.fadeOut > 0) g *= Math.min(1.0, (durFrames - fi) / (s.fadeOut * SR)).coerceAtLeast(0.0)
+                        if (s.fadeIn > 0) { val x = Math.min(1.0, fi / (s.fadeIn * SR)); g *= x * x * (3 - 2 * x) }
+                        if (s.fadeOut > 0) { val x = Math.min(1.0, (durFrames - fi) / (s.fadeOut * SR)).coerceAtLeast(0.0); g *= x * x * (3 - 2 * x) }
                         val l = (bb.getShort(k * 4) * g).toInt()
                         val r = (bb.getShort(k * 4 + 2) * g).toInt()
                         val d = from + k
@@ -251,9 +252,11 @@ object AudioMix {
                 val rms = Math.sqrt(e2 / n)
                 env += if (rms > 700.0) (1.0 - env) * 0.6 else (0.0 - env) * 0.08
                 val mg = if (anyDuck) 1.0 - env * (1.0 - duckLevel) else 1.0
+                val mgPrev = prevMg; prevMg = mg
                 for (k in 0 until n) {
-                    val l = (vL[k] + oL[k] + mL[k] * mg).toInt().coerceIn(-32768, 32767)
-                    val r = (vR[k] + oR[k] + mR[k] * mg).toInt().coerceIn(-32768, 32767)
+                    val mgk = mgPrev + (mg - mgPrev) * (k + 1) / n
+                    val l = (vL[k] + oL[k] + mL[k] * mgk).toInt().coerceIn(-32768, 32767)
+                    val r = (vR[k] + oR[k] + mR[k] * mgk).toInt().coerceIn(-32768, 32767)
                     pcm[k * 4] = l.toByte(); pcm[k * 4 + 1] = (l shr 8).toByte(); pcm[k * 4 + 2] = r.toByte(); pcm[k * 4 + 3] = (r shr 8).toByte()
                 }
                 var off = 0
