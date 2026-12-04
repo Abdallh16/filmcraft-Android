@@ -235,6 +235,32 @@ object MediaSearch {
         return out
     }
 
+    /** Vision gate: the app looks at each downloaded image and drops it when it clearly does not fit the video's topic. True = keep, false = discard. Skips silently when vision is off or fails. */
+    fun visionOk(prefs: Prefs, f: File, topic: String): Boolean {
+        try {
+            if (!prefs.visionOn) return true
+            val base = if (prefs.visionBase.isNotEmpty()) prefs.visionBase else prefs.baseUrl
+            val key = if (prefs.visionKey.isNotEmpty()) prefs.visionKey else prefs.apiKey
+            if (key.isEmpty() || base.isEmpty()) return true
+            val op = android.graphics.BitmapFactory.Options(); op.inSampleSize = 4
+            val bm = android.graphics.BitmapFactory.decodeFile(f.absolutePath, op) ?: return true
+            val sc = Math.min(1.0, 448.0 / Math.max(bm.width, bm.height))
+            val sm = if (sc < 1.0) android.graphics.Bitmap.createScaledBitmap(bm, Math.max(1, (bm.width * sc).toInt()), Math.max(1, (bm.height * sc).toInt()), true) else bm
+            val bo = java.io.ByteArrayOutputStream(); sm.compress(android.graphics.Bitmap.CompressFormat.JPEG, 62, bo)
+            if (sm !== bm) bm.recycle(); sm.recycle()
+            val b64 = android.util.Base64.encodeToString(bo.toByteArray(), android.util.Base64.NO_WRAP)
+            val content = JSONArray()
+            content.put(JSONObject().put("type", "text").put("text", "This image was downloaded for a video about: $topic. Look at the image. Answer ON if it clearly fits that topic or is a plausible illustration for it, OFF if it is unrelated (wrong subject, wrong place, random person, unrelated object). One word only."))
+            content.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/jpeg;base64,$b64")))
+            val body = JSONObject().put("model", if (prefs.visionModel.isNotEmpty()) prefs.visionModel else "nvidia/nemotron-3.5-super-vl-120b-a12b").put("max_tokens", 10).put("temperature", 0.0)
+                .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", content)))
+            val (code, text) = Http.request("$base/chat/completions", key, body.toString(), 45000)
+            if (code !in 200..299) return true
+            val r = JSONObject(text).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content").trim().uppercase()
+            return !r.startsWith("OFF")
+        } catch (_: Throwable) { return true }
+    }
+
     /** Shrinks a big saved photo (max side px) so the weak phone keeps memory and preview speed. Returns true when rewritten. */
     fun shrink(f: File, maxSide: Int = 1600): Boolean {
         try {
@@ -302,7 +328,7 @@ object MediaSearch {
                 }
             } catch (e: Throwable) { notes.add("$src failed: ${e.message?.take(120)}"); emptyList() }
             if (items.isEmpty()) { notes.add("$src: no results"); continue }
-            val rr = report(project, kind, src, items, dlLeft, notes, q, reusedIds)
+            val rr = report(project, prefs, kind, src, items, dlLeft, notes, q, reusedIds)
             return if (reuseSb.isNotEmpty()) reuseSb.toString() + rr else rr
         }
         return "error: nothing found for '$q' ($kind). " + notes.joinToString("; ") + ". Try other words (English works best) or another source."
@@ -326,7 +352,7 @@ object MediaSearch {
         return q.count { w -> w in t || t.any { x -> x.length > 3 && w.length > 3 && (x.startsWith(w) || w.startsWith(x)) } }.toDouble() / q.size
     }
 
-    fun report(project: Project, kind: String, src: String, items: List<Item>, dl: Int, notes: List<String>, query: String = "", skipIds: Set<String> = emptySet()): String {
+    fun report(project: Project, prefs: Prefs, kind: String, src: String, items: List<Item>, dl: Int, notes: List<String>, query: String = "", skipIds: Set<String> = emptySet()): String {
         val sb = StringBuilder("source $src, ${items.size} results" + (if (notes.isNotEmpty()) " (" + notes.joinToString("; ") + ")" else "") + "\n")
         var saved = 0
         val credits = File(project.dir, "assets/credits.txt")
@@ -357,6 +383,7 @@ object MediaSearch {
                     var extra = ""
                     try {
                         val f = project.resolve(okPath)!!
+                        if (kind == "image" && !visionOk(prefs, f, query)) { f.delete(); saved--; sb.append("$line\n    REJECTED by the visual check (the app looked at it and it is off-topic for '${query}'), deleted\n"); continue }
                         if (kind == "image" || kind == "video" || kind == "audio" || kind == "sticker") {
                             if (kind == "image") shrink(f)
                             val mi = Media.info(f)
